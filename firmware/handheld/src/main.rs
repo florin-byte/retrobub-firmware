@@ -16,6 +16,7 @@ mod core;
 mod crash_handler;
 mod device;
 mod fwinfo;
+mod heap_map;
 mod hwinfo;
 mod input;
 mod kvs;
@@ -43,17 +44,21 @@ fn init() -> anyhow::Result<&'static mut UI> {
     esp_idf_svc::sys::link_patches();
     esp_idf_svc::log::EspLogger::initialize_default();
     esp_idf_svc::log::set_target_level("gpio", log::LevelFilter::Warn).unwrap();
+    heap_map::stage("start");
 
     let _ = kvs::Kvs::init();
+    heap_map::stage("kvs");
 
     let peripherals = esp_idf_svc::hal::peripherals::Peripherals::take()?;
     let board = device::board::Board::new(peripherals);
     Device::confirm_power_on(&board);
     crash_handler::setup();
+    heap_map::stage("board");
 
     if let Err(e) = usb::configure_usb(usb::UsbMode::ConsoleAndVendor) {
         log::error!("USB setup failed: {:?}", e);
     }
+    heap_map::stage("usb");
 
     log::info!("Hardware version: {}", hwinfo::get_hardware_version());
     log::info!("Serial: {}", hwinfo::get_serial_number());
@@ -83,6 +88,7 @@ fn init() -> anyhow::Result<&'static mut UI> {
 
     // Proceed to initialize device.
     Device::init(board)?;
+    heap_map::stage("device");
     let mut device = Device::lock();
     if device.sdcard.is_none() {
         log::warn!("Failed to mount SD card");
@@ -91,6 +97,7 @@ fn init() -> anyhow::Result<&'static mut UI> {
 
     // Setup workers.
     worker::start();
+    heap_map::stage("worker");
     link::log_memory("boot-before-radio");
     power::PowerManager::start(&mut device);
 
@@ -109,6 +116,7 @@ fn init() -> anyhow::Result<&'static mut UI> {
 
     // Setup UI
     let ui = UI::init(&mut device);
+    link::log_memory_now("boot");
     std::mem::drop(device);
 
     if let StartupAction::MainMenu = get_startup_action() {

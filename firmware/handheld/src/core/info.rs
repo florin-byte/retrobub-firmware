@@ -1,6 +1,5 @@
 use arrayvec::{ArrayString, ArrayVec};
 use serde::Deserialize;
-use slint::SharedString;
 use std::{
     fs::File,
     io::{BufReader, ErrorKind},
@@ -184,7 +183,7 @@ pub struct CoreFile {
 pub struct CoreSetting {
     pub id: u16,
     /// User-visible label
-    pub label: SharedString,
+    pub label: String,
     /// Address of the setting in the core
     #[serde(deserialize_with = "deserialize_hex_u32")]
     pub address: u32,
@@ -242,7 +241,7 @@ impl CoreSetting {
 
 #[derive(Deserialize)]
 pub struct CoreSettingListItem {
-    pub label: SharedString,
+    pub label: String,
     #[serde(deserialize_with = "deserialize_hex_u32")]
     pub value: u32,
 }
@@ -283,7 +282,6 @@ pub fn list_cores() -> Vec<CoreListEntry> {
     ];
 
     // Iterate over possible core directories.
-    #[cfg(not(feature = "no_beta_cores"))]
     if let Ok(entries) = std::fs::read_dir(DIR_CORES) {
         for entry in entries {
             let entry = match entry {

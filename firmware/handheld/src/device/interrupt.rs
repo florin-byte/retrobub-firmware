@@ -19,6 +19,7 @@ const FLAG_POWER: NonZeroU32 = NonZeroU32::new(4).unwrap();
 const FLAG_VOL_UP: NonZeroU32 = NonZeroU32::new(8).unwrap();
 const FLAG_VOL_DOWN: NonZeroU32 = NonZeroU32::new(16).unwrap();
 const FLAG_VBUS_PGOOD: NonZeroU32 = NonZeroU32::new(32).unwrap();
+const FLAG_BATT_CHG: NonZeroU32 = NonZeroU32::new(64).unwrap();
 const FLAG_BUTTONS: u32 =
     FLAG_HOME.get() | FLAG_POWER.get() | FLAG_VOL_UP.get() | FLAG_VOL_DOWN.get();
 
@@ -99,6 +100,13 @@ impl Device<'_> {
                         FLAG_VBUS_PGOOD,
                     )
                     .unwrap();
+                    setup_gpio_interrupt(
+                        &mut device.pin_batt_chg,
+                        InterruptType::AnyEdge,
+                        notification.notifier(),
+                        FLAG_BATT_CHG,
+                    )
+                    .unwrap();
                 }
 
                 #[allow(unused)]
@@ -154,6 +162,11 @@ impl Device<'_> {
                     if (flags & FLAG_VBUS_PGOOD.get()) != 0 {
                         let _ = device.pin_vbus_pgood.enable_interrupt();
                         // Show the charging state without waiting for the next power poll.
+                        worker::send(worker::Message::PowerRefresh);
+                    }
+                    if (flags & FLAG_BATT_CHG.get()) != 0 {
+                        let _ = device.pin_batt_chg.enable_interrupt();
+                        // The charger started or finished with the cable in place.
                         worker::send(worker::Message::PowerRefresh);
                     }
                     let mut poll_buttons = (flags & FLAG_BUTTONS) != 0;

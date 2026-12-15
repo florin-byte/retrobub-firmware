@@ -1,7 +1,7 @@
 //! On-demand CD images (`files.json`: `"on_demand": true, "disc": true`).
 //!
 //! The image (see [`super::disc`]: a `.cue` with its `.bin` files, a lone
-//! `.bin` or an `.iso`) is served to the core as one raw image of
+//! `.bin`, an `.iso` or a `.chd`) is served to the core as one raw image of
 //! 2352-byte sectors, the sector at absolute LBA L (track 1 at 150) at byte
 //! offset (L - 150) x 2352, through the framework's `FILE_GET_SIZE` and
 //! `FILE_READ`; `DISC_GET_TOC` writes its table of contents
@@ -12,7 +12,6 @@ use std::{
     collections::HashSet,
     fs::{self, File},
     io::{BufRead, BufReader},
-    ops::DerefMut,
     path::Path,
     time::Duration,
 };
@@ -24,7 +23,10 @@ use crate::device::{
     Device,
 };
 
-use super::{command, disc, CoreManager};
+use super::{chd_work, command, disc, CoreManager};
+
+/// What [`CoreManager::open_image`] says when the heap has no room for a CHD's work space.
+const NO_MEMORY: &str = "not enough memory for a CHD";
 
 /// The absolute LBA of the image's first sector.
 const FIRST_LBA: u64 = 150;
@@ -77,7 +79,7 @@ impl CoreManager {
                     // Only possible discs are worth a stat; see the note on `metadata()` above.
                     let extension = name.rsplit_once('.').map_or("", |(_, e)| e);
                     if name.starts_with("._")
-                        || !["cue", "iso", "bin"].iter().any(|e| extension.eq_ignore_ascii_case(e))
+                        || !["cue", "iso", "bin", "chd"].iter().any(|e| extension.eq_ignore_ascii_case(e))
                         || !entry.metadata()?.is_file()
                     {
                         return Ok(None);
@@ -105,11 +107,21 @@ impl CoreManager {
             }
         };
         let path = folder.join(&name);
-        let image = match disc::DiscImage::open(&path) {
+        // The open image goes first: a CHD's work space (`chd_work`) is lent to one image at a time.
+        let is_chd = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("chd"));
+        if is_chd {
+            self.open_disc = None;
+            chd_work::reserve();
+        }
+        let image = match Self::open_image(&path) {
             Ok(image) => image,
             Err(e) => {
                 log::error!("Next disc {}: {e}", path.display());
                 notify(format!("Cannot open {}", disc_label(&name)));
+                if is_chd {
+                    // back to the disc that was open (its path is still the selected one)
+                    let _ = self.disc_image(file_id);
+                }
                 return;
             }
         };
@@ -139,6 +151,40 @@ impl CoreManager {
             .is_some_and(|core| core.files.iter().any(|f| f.id == file_id && f.on_demand && f.disc))
     }
 
+    /// Open an image; a CHD is lent the work space it reads with ([`chd_work`]).
+    fn open_image(path: &Path) -> Result<disc::DiscImage, String> {
+        let mut image = disc::DiscImage::open(path)?;
+        if image.needs_chd_work() {
+            let work = chd_work::take().ok_or_else(|| NO_MEMORY.to_string())?;
+            image.lend_chd_work_until_drop(work, chd_work::give);
+        }
+        Ok(image)
+    }
+
+    /// Open the core's on-demand disc now, before the core runs, if it is a
+    /// CHD: the first one takes its work space from the heap (40 KB in three
+    /// pieces, kept from then on), which has the most room before the core
+    /// starts. Other images take nothing from the heap to read and stay
+    /// opened on first use.
+    pub(super) fn open_chd_disc_early(&mut self) {
+        let Some(core) = self.core_info.as_ref() else {
+            return;
+        };
+        let chd = core.files.iter().enumerate().find_map(|(i, f)| {
+            let path = self.selected_files.get(i)?.as_ref()?;
+            let is_chd = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("chd"));
+            (f.on_demand && f.disc && is_chd).then_some(f.id)
+        });
+        let Some(file_id) = chd else {
+            return;
+        };
+        crate::link::log_memory_now("chd-before-core");
+        let reserved = chd_work::reserve();
+        crate::link::log_memory_now(if reserved { "chd-work" } else { "chd-no-memory" });
+        // (an error is shown by `disc_image`; the core's first request tries again)
+        let _ = self.disc_image(file_id);
+    }
+
     /// The disc in file `file_id`, opened on its first use.
     fn disc_image(&mut self, file_id: u16) -> Result<&mut disc::DiscImage, u32> {
         if self.open_disc.as_ref().is_some_and(|(id, _)| *id == file_id) {
@@ -151,14 +197,22 @@ impl CoreManager {
         let Some(path) = self.selected_files[i].as_ref() else {
             return Err(command::FILE_STATUS_ERR_INVALID_FILE);
         };
-        let image = disc::DiscImage::open(path).map_err(|e| {
+        let image = Self::open_image(path).map_err(|e| {
             log::error!("Disc {}: {e}", path.display());
-            let text = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("chd")) {
-                "CHD disc images are not supported; select a cue, bin or iso image"
+            // A CHD can fail for reasons the user can act on (codec, memory): show them.
+            let text = if e == NO_MEMORY {
+                // One line of 240 pixels: the free heap and its largest piece, no path.
+                use esp_idf_svc::sys;
+                let caps = sys::MALLOC_CAP_INTERNAL | sys::MALLOC_CAP_8BIT;
+                let free = unsafe { sys::heap_caps_get_free_size(caps) };
+                let largest = unsafe { sys::heap_caps_get_largest_free_block(caps) };
+                format!("CHD: no memory ({}K free, max {}K)", free / 1024, largest / 1024)
+            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("chd")) {
+                format!("Cannot open the CHD: {e}")
             } else {
-                "Cannot open the disc image"
+                "Cannot open the disc image".to_string()
             };
-            crate::ui::send(crate::ui::Message::Notification(crate::ui::Notification::new_long(text.to_string())));
+            crate::ui::send(crate::ui::Message::Notification(crate::ui::Notification::new_long(text)));
             command::FILE_STATUS_ERR_IO
         })?;
         image.log();
@@ -206,21 +260,20 @@ impl CoreManager {
                 return false;
             }
         };
-        // The scratch buffer (internal RAM): a sector.
+        // The scratch buffer (internal RAM): a sector, then the space a CHD
+        // needs for a compressed hunk.
+        const _: () = assert!(crate::bitstream::SCRATCH_WHOLE >= disc::SECTOR_SIZE + disc::CHD_SPARE);
         let Some(mut scratch) = crate::bitstream::SCRATCH.take() else {
             log::warn!("Disc read: scratch buffer busy");
             result[0] = command::FILE_STATUS_ERR_IO;
             return false;
         };
-        let Some(buffer) = scratch.deref_mut().get_mut(..disc::SECTOR_SIZE) else {
-            result[0] = command::FILE_STATUS_ERR_IO;
-            return false;
-        };
+        let (buffer, spare) = scratch.whole().split_at_mut(disc::SECTOR_SIZE);
         let sector: &mut [u8; disc::SECTOR_SIZE] = buffer.try_into().unwrap();
         let command = SpiCommand::new(fpga::FpgaSpiWordSize::Bits32);
 
         let mut transferred = 0;
-        let read = image.read_at(offset, length, sector, |at, bytes| {
+        let read = image.read_at_with(offset, length, sector, spare, |at, bytes| {
             let target = address.checked_add(at as u32)
                 .ok_or(std::io::ErrorKind::InvalidInput)?;
             Device::lock().fpga.spi_write(Some(write_clock), command, target, bytes)

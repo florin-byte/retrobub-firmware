@@ -6,17 +6,9 @@ publish = false
 
 [workspace]
 
-# Same Slint version as the firmware and its feature set minus "serde" (no backend, software renderer only), so the crates
-# already fetched for the firmware build are enough: this crate must build with --offline.
+# Nothing but the firmware's own UI code and what it needs: this crate must build with --offline.
 [dependencies]
-slint = { version = "~1.12.1", default-features = false, features = [
-    "compat-1-2",
-    "unsafe-single-threaded",
-    "libm",
-    "renderer-software",
-] }
-# used by the firmware's src/ui/slint.rs, which is compiled into this crate unchanged
+# used by the firmware's UI code, which is compiled into this crate unchanged
 log = "0.4"
-
-[build-dependencies]
-slint-build = "~1.12.1"
+# GB-316: rasterizes the glyph table of src/ui/draw.rs (`--gen-font`)
+fontdue = "0.9.4"

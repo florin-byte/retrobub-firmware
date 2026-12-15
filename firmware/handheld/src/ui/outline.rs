@@ -11,12 +11,17 @@
 //! 240x160) and, after each frame, sends the rendered area grown by one pixel with every transparent
 //! pixel that touches (8 neighbours) a gray or white one turned black. On the overlay of the boot
 //! bitstream (full color, the main UI) it is off.
+//!
+//! GB-309: the classes are kept only while they are needed. The buffer is 21.6 KB at the 360x240 of
+//! rev4, and it used to be allocated at boot and kept in the main UI too, where the renderer's scene
+//! list then ran out of memory on the file list (retrobub-firmware issue 1). `ensure` allocates it
+//! for the first in-game frame, `release` frees it when the main UI is back, and when it cannot be
+//! allocated the caller draws that frame without the outline.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ::slint::platform::software_renderer::TargetPixel;
 
-use super::slint::Argb1555;
+use super::pixel::Argb1555;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -50,7 +55,9 @@ fn pixel(class: u8) -> Argb1555 {
         BLACK => Argb1555::from_rgb(0, 0, 0),
         GRAY => Argb1555::from_rgb(0x80, 0x80, 0x80),
         WHITE => Argb1555::from_rgb(0xFF, 0xFF, 0xFF),
-        _ => Argb1555::background(),
+        // Not `background()`: that is the marker of the line being rendered while something of the
+        // firmware lies under another (GB-340: in a game too), not a pixel to send.
+        _ => Argb1555::TRANSPARENT,
     }
 }
 
@@ -64,8 +71,42 @@ pub struct Outline {
 }
 
 impl Outline {
+    /// No memory is taken until `ensure`.
     pub fn new(width: usize, height: usize) -> Self {
-        Outline { width, height, classes: vec![0; (width * height + 3) / 4], area: None }
+        Outline { width, height, classes: Vec::new(), area: None }
+    }
+
+    fn bytes(&self) -> usize {
+        (self.width * self.height + 3) / 4
+    }
+
+    /// The buffer is there and holds the screen (all transparent right after it was allocated).
+    pub fn is_allocated(&self) -> bool {
+        self.classes.len() == self.bytes()
+    }
+
+    /// Allocate the buffer if it is not there. False when the memory is not available: the frame is
+    /// then drawn without the outline. A newly allocated buffer does not know the screen, so the
+    /// caller must repaint all of it.
+    pub fn ensure(&mut self) -> bool {
+        if self.is_allocated() {
+            return true;
+        }
+        let n = self.bytes();
+        let mut classes = Vec::new();
+        if classes.try_reserve_exact(n).is_err() {
+            return false;
+        }
+        classes.resize(n, 0);
+        self.classes = classes;
+        self.area = None;
+        true
+    }
+
+    /// Give the memory back (the main UI does not use the outline).
+    pub fn release(&mut self) {
+        self.classes = Vec::new();
+        self.area = None;
     }
 
     fn get(&self, x: usize, y: usize) -> u8 {

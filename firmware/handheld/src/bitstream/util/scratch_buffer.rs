@@ -8,15 +8,20 @@ use std::{
 // (align_to::<u32>), and ESP-IDF's SDMMC driver can use multi-sector DMA instead of falling back to
 // single-sector bounce transfers.
 #[repr(C, align(4))]
-pub struct ScratchBuffer<const N: usize> {
-    data: UnsafeCell<[u8; N]>,
+//
+// `N` bytes are what a handle dereferences to (the transfer chunk of every user); the buffer has `M`,
+// and `ScratchBufferHandle::whole` gives all of them (GB-264: a disc read keeps a CHD's compressed
+// hunk after its sector).
+pub struct ScratchBuffer<const N: usize, const M: usize> {
+    data: UnsafeCell<[u8; M]>,
     used: AtomicBool,
 }
 
-impl<const N: usize> ScratchBuffer<N> {
+impl<const N: usize, const M: usize> ScratchBuffer<N, M> {
     pub const fn new() -> Self {
+        assert!(N <= M);
         ScratchBuffer {
-            data: UnsafeCell::new([0u8; N]),
+            data: UnsafeCell::new([0u8; M]),
             used: AtomicBool::new(false),
         }
     }
@@ -28,6 +33,7 @@ impl<const N: usize> ScratchBuffer<N> {
             let data = unsafe { &mut *self.data.get() };
             Some(ScratchBufferHandle {
                 data: Some(data),
+                view: N,
                 used: &self.used,
             })
         } else {
@@ -36,25 +42,33 @@ impl<const N: usize> ScratchBuffer<N> {
     }
 }
 
-unsafe impl<const N: usize> Send for ScratchBuffer<N> {}
-unsafe impl<const N: usize> Sync for ScratchBuffer<N> {}
+unsafe impl<const N: usize, const M: usize> Send for ScratchBuffer<N, M> {}
+unsafe impl<const N: usize, const M: usize> Sync for ScratchBuffer<N, M> {}
 
 pub struct ScratchBufferHandle<'a> {
     data: Option<&'a mut [u8]>,
+    view: usize,
     used: &'a AtomicBool,
+}
+
+impl ScratchBufferHandle<'_> {
+    /// The whole buffer, past what the handle dereferences to.
+    pub fn whole(&mut self) -> &mut [u8] {
+        self.data.as_mut().unwrap()
+    }
 }
 
 impl Deref for ScratchBufferHandle<'_> {
     type Target = [u8];
 
     fn deref(&self) -> &Self::Target {
-        self.data.as_ref().unwrap()
+        &self.data.as_ref().unwrap()[..self.view]
     }
 }
 
 impl DerefMut for ScratchBufferHandle<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.data.as_mut().unwrap()
+        &mut self.data.as_mut().unwrap()[..self.view]
     }
 }
 

@@ -1,7 +1,8 @@
 //! CD images for cores with a disc drive: a `.cue` sheet with its `.bin`
 //! files, or a lone `.bin`, of raw 2352-byte sectors; or a 2048-byte-sector
 //! image (an `.iso`, or a cue sheet's `MODE1/2048` track), whose raw sectors
-//! are made up as a pressed disc has them (see [`mode1_frame`]).
+//! are made up as a pressed disc has them (see [`mode1_frame`]); or a CHD
+//! (see [`super::chd`]).
 //!
 //! A file marked `disc` (and `on_demand`) in the core's `files.json` is not
 //! transferred: the core reads it as one raw image and gets its table of
@@ -29,6 +30,7 @@ use std::{
     time::Instant,
 };
 
+use super::chd::Chd;
 
 /// Quoted FILE names from a cue sheet line, without allocating the cue text.
 pub fn cue_file_name(line: &str) -> Option<&str> {
@@ -60,6 +62,7 @@ pub fn next_disc_name(
         let name = name?;
         let extension = Path::new(&name).extension().and_then(|s| s.to_str()).unwrap_or("");
         let candidate = extension.eq_ignore_ascii_case("cue") || extension.eq_ignore_ascii_case("iso")
+            || extension.eq_ignore_ascii_case("chd")
             || (extension.eq_ignore_ascii_case("bin") && !cue_files.contains(&name.to_lowercase()));
         if !candidate || compare(&name, current).is_eq() {
             continue;
@@ -96,6 +99,9 @@ struct Track {
     index1: u32,
     /// The track's first sector that is in a file, which file and which sector there.
     data_start: u32,
+    /// The track's last sector in the file, if the track goes on after it
+    /// (a CHD track's postgap); otherwise the file has all up to `end`.
+    data_end: Option<u32>,
     file: usize,
     file_sector: u64,
 }
@@ -142,8 +148,22 @@ impl ImageFile {
     }
 }
 
+/// The space a CHD read is lent for the compressed hunk (word-aligned, for
+/// the SD card's DMA).
+pub const CHD_SPARE: usize = super::chd::MAX_HUNK_FRAMES as usize * super::chd::FRAME_SIZE;
+
+/// Work pieces owned by the caller and lent while reading a CHD.
+pub type ChdWork = [&'static mut [u32]; 3];
+
 pub struct DiscImage {
+    /// For a CHD, one per track (whose sectors are the CHD's frames from the
+    /// track's `file_sector` on), all with the CHD's path.
     files: Vec<ImageFile>,
+    chd: Option<Box<Chd>>,
+    /// Borrowed CHD cache and decoder storage; reclaimed with `take_chd_work`.
+    work: Option<ChdWork>,
+    /// Where the pieces go when the image is dropped with them.
+    back: Option<fn(ChdWork)>,
     /// The first file, and one other (by index), once opened.
     first: Option<File>,
     other: Option<(usize, File)>,
@@ -295,6 +315,7 @@ fn finish_track(
         end: 0, // set by the next track, or the lead-out
         index1: base.checked_add(index1).ok_or("disc address overflow")?,
         data_start,
+        data_end: None,
         file: files.len() - 1,
         file_sector: first_in_file as u64,
     };
@@ -311,6 +332,14 @@ fn finish_track(
     Ok(())
 }
 
+impl Drop for DiscImage {
+    fn drop(&mut self) {
+        if let (Some(work), Some(back)) = (self.work.take(), self.back) {
+            back(work);
+        }
+    }
+}
+
 impl DiscImage {
     /// Open a `.cue` sheet, or a single image file (one data track): a
     /// `.bin` of raw sectors, or any other (an `.iso`) of raw sectors if it
@@ -320,7 +349,7 @@ impl DiscImage {
         if extension_is("cue") {
             Self::open_cue(path)
         } else if extension_is("chd") {
-            Err("CHD disc images are not supported; select a cue, bin or iso image".to_string())
+            Self::open_chd(path)
         } else {
             let size = Self::size(path)?;
             let raw = extension_is("bin") || Self::starts_with_sync(path)?;
@@ -346,11 +375,14 @@ impl DiscImage {
                 end: (FIRST_LBA + sectors).saturating_sub(1),
                 index1: FIRST_LBA,
                 data_start: FIRST_LBA,
+                data_end: None,
                 file: 0,
                 file_sector: 0,
             };
             Ok(DiscImage {
                 files: vec![ImageFile::new(path.to_path_buf(), cooked)?],
+                chd: None,
+                work: None, back: None,
                 first: None,
                 other: None,
                 tracks: vec![track],
@@ -523,7 +555,68 @@ impl DiscImage {
         }
         last.end = lead_out - 1;
 
-        Ok(DiscImage { files, first: None, other: None, tracks, lead_out })
+        Ok(DiscImage { files, chd: None, work: None, back: None, first: None, other: None, tracks, lead_out })
+    }
+
+    /// Open a CHD. As in MAME (`cdrom_file`), a track's pregap is either in
+    /// the CHD before its index 1 (`PGTYPE:V...`, from a cue sheet's
+    /// `INDEX 00`) or silence that is in no file, and its postgap is silence
+    /// after it. Track 1 starts at 150 like the other formats.
+    fn open_chd(path: &Path) -> Result<Self, String> {
+        let chd = Chd::open(path)?;
+        let mut files = Vec::new();
+        let mut tracks = Vec::new();
+        let mut lba = FIRST_LBA;
+        for t in &chd.tracks {
+            let start = lba;
+            let index1 = start + t.pregap;
+            let data_start = if t.pregap_in_data { start } else { index1 };
+            let data_end = data_start + t.frames - 1;
+            let end = data_end + t.postgap;
+            files.push(ImageFile::new(path.to_path_buf(), t.cooked)?);
+            tracks.push(Track {
+                number: t.number,
+                audio: t.audio,
+                start,
+                end,
+                index1,
+                data_start,
+                data_end: Some(data_end),
+                file: files.len() - 1,
+                file_sector: t.chd_frame as u64,
+            });
+            lba = end + 1;
+        }
+        Ok(DiscImage { files, chd: Some(chd), work: None, back: None, first: None, other: None, tracks, lead_out: lba })
+    }
+
+    /// Whether this CHD still needs the caller's work pieces.
+    pub fn needs_chd_work(&self) -> bool {
+        self.chd.is_some() && self.work.is_none()
+    }
+
+    /// Lend the same pieces for all reads until they are reclaimed.
+    pub fn lend_chd_work(&mut self, work: ChdWork) {
+        if let Some(chd) = &mut self.chd {
+            chd.invalidate_cache();
+        }
+        self.work = Some(work);
+    }
+
+    /// [`DiscImage::lend_chd_work`]; the image hands the pieces to `back` when it is dropped.
+    #[allow(dead_code)]
+    pub fn lend_chd_work_until_drop(&mut self, work: ChdWork, back: fn(ChdWork)) {
+        self.lend_chd_work(work);
+        self.back = Some(back);
+    }
+
+    /// Reclaim the pieces before reusing them elsewhere.
+    #[allow(dead_code)]
+    pub fn take_chd_work(&mut self) -> Option<ChdWork> {
+        if let Some(chd) = &mut self.chd {
+            chd.invalidate_cache();
+        }
+        self.work.take()
     }
 
     pub fn log(&self) {
@@ -540,6 +633,9 @@ impl DiscImage {
                 if self.files[t.file].cooked { "2048-byte sectors" } else { "raw" },
                 t.file_sector,
             );
+        }
+        if self.chd.is_some() {
+            log::info!("  CHD work space in pieces of {:?} bytes", self.work.as_ref().map(|w| w.each_ref().map(|p| p.len() * 4)));
         }
     }
 
@@ -581,8 +677,18 @@ impl DiscImage {
 
     /// Transfer bytes at the FILE_READ offset, including silence past lead-out.
     /// Neither this loop nor sector reads allocate Rust heap memory.
+    /// Not for a CHD: see [`DiscImage::read_at_with`].
+    #[allow(dead_code)]
     pub fn read_at<F>(&mut self, offset: u64, length: usize,
-        sector: &mut [u8; SECTOR_SIZE], mut write: F) -> std::io::Result<()>
+        sector: &mut [u8; SECTOR_SIZE], write: F) -> std::io::Result<()>
+    where F: FnMut(usize, &[u8]) -> std::io::Result<()> {
+        self.read_at_with(offset, length, sector, &mut [], write)
+    }
+
+    /// [`DiscImage::read_at`] with `spare`, [`CHD_SPARE`] bytes of word-aligned
+    /// space a CHD needs for the call (its compressed hunk).
+    pub fn read_at_with<F>(&mut self, offset: u64, length: usize,
+        sector: &mut [u8; SECTOR_SIZE], spare: &mut [u8], mut write: F) -> std::io::Result<()>
     where F: FnMut(usize, &[u8]) -> std::io::Result<()> {
         if offset.checked_add(length as u64).is_none() {
             return Err(std::io::ErrorKind::InvalidInput.into());
@@ -596,7 +702,7 @@ impl DiscImage {
             if lba > u32::MAX as u64 {
                 sector.fill(0);
             } else {
-                self.read_sector(lba as u32, sector)?;
+                self.read_sector_with(lba as u32, sector, spare)?;
             }
             write(transferred, &sector[within..within + n])?;
             transferred += n;
@@ -606,15 +712,39 @@ impl DiscImage {
 
     /// Read the sector at absolute LBA `lba` (raw: from a 2048-byte-sector
     /// file, made up around its user data).
+    /// Not for a CHD: see [`DiscImage::read_sector_with`].
+    #[allow(dead_code)]
     pub fn read_sector(&mut self, lba: u32, buffer: &mut [u8; SECTOR_SIZE]) -> std::io::Result<()> {
+        self.read_sector_with(lba, buffer, &mut [])
+    }
+
+    /// [`DiscImage::read_sector`] with the `spare` of [`DiscImage::read_at_with`].
+    pub fn read_sector_with(&mut self, lba: u32, buffer: &mut [u8; SECTOR_SIZE], spare: &mut [u8]) -> std::io::Result<()> {
         let track = self.tracks.iter().find(|t| lba >= t.start && lba <= t.end);
-        let Some(track) = track.filter(|t| lba >= t.data_start) else {
+        let Some(track) = track.filter(|t| lba >= t.data_start && t.data_end.map_or(true, |end| lba <= end)) else {
             buffer.fill(0);
             return Ok(());
         };
         let sector = track.file_sector + (lba - track.data_start) as u64;
         let index = track.file;
         let cooked = self.files[index].cooked;
+        if let Some(chd) = &mut self.chd {
+            let work = self.work.as_mut().ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "CHD work pieces have not been lent")
+            })?;
+            chd.read_frame_parts(sector as u32, buffer, spare, work)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            if cooked {
+                buffer.copy_within(0..COOKED_SIZE, 16);
+                mode1_frame(lba, buffer);
+            } else if track.audio {
+                // CHDs keep CD-DA samples big-endian.
+                for pair in buffer.chunks_exact_mut(2) {
+                    pair.swap(0, 1);
+                }
+            }
+            return Ok(());
+        }
         let file = self.file(index)?;
         if cooked {
             file.seek(SeekFrom::Start(sector * COOKED_SIZE as u64))?;

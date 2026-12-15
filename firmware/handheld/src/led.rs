@@ -1,4 +1,4 @@
-use std::sync::mpsc;
+use crate::util::queue as mpsc;
 use std::sync::OnceLock;
 use std::time::Duration;
 use std::time::Instant;

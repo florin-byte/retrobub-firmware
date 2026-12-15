@@ -33,6 +33,21 @@ impl CoreManager {
                 // TODO: validate and make sure there's a file 0
                 continue;
             }
+            if let Some(game) = self.preset_game.as_ref() {
+                // GB-348: the game comes from the Games screen; nothing is asked.
+                let settings = self.core_settings.as_mut().unwrap();
+                let chosen = if file.id == 0 {
+                    Some(game.clone())
+                } else {
+                    settings.file_paths.iter().find(|(id, _)| *id == file.id).map(|(_, p)| p.clone()).filter(|p| p.is_file())
+                };
+                settings.file_paths.retain(|x| x.0 != file.id);
+                if let Some(path) = chosen.as_ref() {
+                    settings.file_paths.push((file.id, path.clone()));
+                }
+                self.selected_files[index] = chosen;
+                continue;
+            }
             break index;
         };
         let file = &core.files[index];
@@ -89,10 +104,12 @@ impl CoreManager {
 
     /// Called if a file selection is cancelled.
     pub fn cancel_file_select(&mut self) {
+        if !matches!(self.stage, Stage::LoadSelectFile(_)) {
+            return;
+        }
         // TODO support multiple file select (go back to previous file)
         log::info!("File select cancelled");
-        self.core_info = None;
-        self.stage = Stage::Idle;
+        self.reset_state();
     }
 
     fn send_core_file_list(&self, path: &Path) {

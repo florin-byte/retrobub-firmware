@@ -16,7 +16,10 @@ pub mod gba;
 
 mod util;
 
-pub static SCRATCH: ScratchBuffer<{ 16 * 1024 }> = ScratchBuffer::new();
+/// 16 KB for every user; a disc read also uses the rest (`whole`): a sector, then a CHD's compressed
+/// hunk (`core::disc::SECTOR_SIZE + CHD_SPARE` = 2352 + 19584, checked in `core::files_disc`).
+pub const SCRATCH_WHOLE: usize = 21936;
+pub static SCRATCH: ScratchBuffer<{ 16 * 1024 }, SCRATCH_WHOLE> = ScratchBuffer::new();
 
 /// Driver for a specific bitstream.
 pub trait Bitstream {

@@ -148,12 +148,14 @@ impl Device<'_> {
         crate::led::LedController::start(led);
         crate::led::LedController::set_behavior(crate::led::LedBehavior::LOADING);
 
+        crate::heap_map::stage("led");
         // Mount sdcard to /sdcard
         let sdcard = drivers::sdcard::mount_sdcard(&sd_pins).ok();
         if sdcard.is_some() {
             crate::crash_handler::maybe_persist();
         }
 
+        crate::heap_map::stage("sdcard");
         // TODO: see if we can avoid keeping FPGA power on all the time
         let mut fpga_power = PinDriver::output(board.pins.fpga_power)?;
         fpga_power.set_high()?;
@@ -213,6 +215,7 @@ impl Device<'_> {
             backlight
         };
 
+        crate::heap_map::stage("i2c-backlight");
         // Setup SPI
         // Use DMA transfers, with an auto-assigned channel, and a maximum transfer size of 32 KiB.
         let spi_driver_config = SpiDriverConfig::new().dma(spi::Dma::Auto(32 * 1024));
@@ -243,6 +246,7 @@ impl Device<'_> {
             }
         }
 
+        crate::heap_map::stage("spi");
         // Setup LCD
         cfg_if::cfg_if! {
             if #[cfg(feature = "has_ili9488")] {
@@ -273,6 +277,7 @@ impl Device<'_> {
         }
         lcd.init().context("LCD init")?;
 
+        crate::heap_map::stage("lcd");
         // Setup I/O expander (Rev 1 and Rev 2 only)
         cfg_if::cfg_if! {
             if #[cfg(feature = "has_io_expander")] {

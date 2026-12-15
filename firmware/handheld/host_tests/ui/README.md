@@ -1,23 +1,32 @@
 # UI host harness
 
-Renders the firmware's own `.slint` screens on the PC and writes one PNG per scene, so that a UI
-change can be looked at and compared before it goes to a console.
+Draws the firmware's own screens on the PC and writes one PNG per scene, so that a UI change can be
+looked at and compared before it goes to a console.
 
-It compiles `res/ui/main.slint` with the same Slint version (1.12.1) and software renderer as the
-firmware, and includes the firmware's `src/ui/slint.rs` (platform glue, `Argb1555` pixel) and
-`src/ui/outline.rs` (outline of the in-game overlay) unchanged. The in-game scenes go through the
-outline pass exactly as `FpgaLineRenderer` does; transparent pixels keep alpha 0 in the PNG.
+The firmware's UI is plain Rust that draws one screen line at a time. Everything of it that does not
+touch the hardware is compiled into this crate unchanged: the screens (`src/ui/*_screen.rs`, the
+in-game menu and its panels, the status bar and the bars over the screen, the power menu), the
+frame renderer (`src/ui/frame.rs`), the pixel type (`src/ui/pixel.rs`), the timers and the outline
+pass of the in-game overlay. The harness sets a scene up, feeds it keys and collects the lines the
+renderer sends, where the firmware hands them to the FPGA. The in-game scenes go through the outline
+pass; transparent pixels keep alpha 0 in the PNG.
+
+Until GB-345 the UI was drawn by Slint 1.12. The hashes in `reference/reference.txt` were taken
+while it still was, so every scene is checked against what Slint drew.
 
 Each scene runs in its own child process and, after its picture is taken, gets a key sequence that
-walks past both ends of the list on screen. A panic fails the scene. This is what catches Slint's
-"Recursion detected" binding loops, which the compiler does not report.
+walks past both ends of the list on screen. A panic fails the scene.
 
 ## Running
 
-From `firmware/handheld`, with the PC's own target (the example is Windows; no network needed once the
-firmware has been built):
+From `firmware/handheld`, with the PC's own target (no network needed once the firmware has been
+built):
 
-    cargo run --offline --manifest-path host_tests/ui/Cargo.toml --target x86_64-pc-windows-msvc
+    cargo run --offline --manifest-path host_tests/ui/Cargo.toml --target x86_64-unknown-linux-gnu
+    cargo test --offline --manifest-path host_tests/ui/Cargo.toml --target x86_64-unknown-linux-gnu
+
+(`x86_64-pc-windows-msvc` on Windows.) The pictures do not depend on the computer: nothing of the
+build host goes into them. `cargo test` runs the unit tests of the UI modules.
 
 Options after `--`:
 
@@ -26,31 +35,43 @@ Options after `--`:
 - `--write-reference` rewrites `reference/reference.txt` from this run. Do it only after looking at
   the pictures.
 - `--scene <name>` runs one scene in this process (what the parent does for each scene).
+- `--changes` checks the drawing of changes: every scene is taken through its steps twice, once
+  redrawing only what the screens report as changed (as the firmware does) and once drawing every
+  line, and the two pictures must be the same after each step. `UI_CHANGES_OUT=<folder>` writes
+  the two pictures of a step that differs; `UI_SHOW_LINES` prints the lines sent.
+- `--font-check` compares the glyph tables of `src/ui/draw.rs` with what `--gen-font` would write.
+  `--gen-font` rewrites the tables (`src/ui/font*_data.rs`) from the font files.
+- `--alloc` prints what each scene allocates on the PC (a guide only: sizes differ on the console).
 
-Output: `out/<scene>.png` (ignored by git), 240x160, one line `SCENE <name> OK 240x160 hash=...` per
-scene and a final `RESULT` line. Exit code 0 only if no scene failed and none differs.
-
-`Cargo.lock` is a copy of the firmware's lock file: it pins the crates the firmware build already
-fetched, which is what lets this crate resolve offline. Copy it again after the firmware's lock file
-changes.
+Output: `out/<scene>.png` (ignored by git), one line `SCENE <name> OK 240x160 hash=...` per scene
+and a final `RESULT` line. Exit code 0 only if no scene failed and none differs.
 
 ## Adding a scene
 
-Add its name to `SCENES` and a branch to `setup()` in `src/main.rs`: set `Backend` properties, call
-`invoke_set_screen`, then send keys with `h.keys(&[...])`. Two things to know:
-
-- Conditional elements are created when the screen is first laid out and take the focus in their
-  `init`. `keys()` renders once before each key for that reason; when a screen resets properties in
-  `init` (the Cores screen does), render once with `h.render(false)` before setting them.
-- Return `true` from `setup()` for scenes shown over a running game, so they are rendered through the
-  outline pass.
+Add its name to `SCENES` and a branch to `setup()` in `src/main.rs`: fill the screen's data, call
+`set_screen`, then send keys with `h.keys(&[...])`. Return `true` from `setup()` for scenes shown
+over a running game, so they are rendered through the outline pass.
 
 ## What it does not cover
 
 - The LCD driver, the FPGA overlay (which keeps only 2 bits per pixel while a core runs) and the
   transfer to it.
 - Memory use and stack depth on the ESP32, and timing.
-- The firmware's Rust UI state (`src/ui/state`): values here are test data set by the harness, and
-  callbacks are not connected. Key handling done in Rust is not exercised.
-- The firmware's theme table: `*_dark` scenes use colors set by the harness, not a real theme.
-- Animations over time (scrolling text is captured at its start position).
+- The firmware's glue in `src/ui/mod.rs` and `src/ui/state`: the main loop, messages from the other
+  threads, what an `Action` does to the hardware, the theme read from the settings. Values here are
+  test data set by the harness.
+- Animations over time (scrolling text is captured at its start position, except in `--animate`).
+- "·" and "—": Slint drew neither (the UI's fonts lack the first; the second came only in texts made
+  at run time, which its compiler did not embed). The firmware's own drawing has both, so the
+  scenes with them (the list of partners, two of the waiting room) differ from the Slint pictures
+  in those characters. With the two glyphs emptied they were the same (GB-340).
+
+## The pictures of the Setup screen
+
+`src/ui/setup_data.rs` is written by `host_tests/ui/assets/make_setup_data.py` (Python with Pillow,
+run from `firmware/handheld`) from the PNG files in `res/`: the two drawings of the console and the
+four marks of the legal page. `host_tests/ui/assets/setup_baked.rs` is appended to it as it is: the
+row of the four marks as Slint 1.12 drew it on the 240 px wide screen, where they do not fit at
+their size and were made narrower. That picture was taken from Slint's own frame (light theme) and
+cannot be made again now that Slint is gone; the corners of the round marks on the console's
+drawing (`ROUND`, `ROUND5` in `src/ui/setup_screen.rs`) were measured the same way.

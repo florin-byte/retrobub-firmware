@@ -2,6 +2,15 @@
 #[path = "../../../src/core/disc.rs"]
 mod disc;
 
+// disc.rs reads CHDs through these two (GB-264).
+#[cfg(test)]
+#[path = "../../../src/core/chd.rs"]
+mod chd;
+
+#[cfg(test)]
+#[path = "../../../src/core/chd_codec.rs"]
+mod chd_codec;
+
 #[cfg(test)]
 #[path = "../../../src/core/diag_log.rs"]
 mod diag_log;
@@ -9,6 +18,62 @@ mod diag_log;
 #[cfg(test)]
 #[path = "../../../src/core/rtc.rs"]
 mod rtc;
+
+#[cfg(test)]
+fn chd_work() -> disc::ChdWork {
+    chd::WORK_PIECES.map(|bytes| Box::leak(vec![0u32; bytes / 4].into_boxed_slice()) as &mut [u32])
+}
+
+#[cfg(test)]
+fn chd_fixture(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/chd").join(name)
+}
+
+#[cfg(test)]
+mod borrowed_chd_work {
+    use super::{chd_fixture, chd_work, disc::{DiscImage, CHD_SPARE, SECTOR_SIZE}};
+
+    #[test]
+    fn missing_or_short_work_is_an_error() {
+        let mut image = DiscImage::open(&chd_fixture("a-default.chd")).unwrap();
+        let mut sector = [0; SECTOR_SIZE];
+        let mut spare = vec![0; CHD_SPARE];
+        assert!(image.needs_chd_work());
+        assert!(image.read_sector_with(150, &mut sector, &mut spare).is_err());
+        for short in 0..3 {
+            let mut work = chd_work();
+            let len = work[short].len();
+            work[short] = &mut std::mem::take(&mut work[short])[..len - 1];
+            image.lend_chd_work(work);
+            assert!(image.read_sector_with(150, &mut sector, &mut spare).is_err());
+            assert!(image.take_chd_work().is_some());
+        }
+    }
+
+    #[test]
+    fn exact_work_pieces_and_reclaimed_cache() {
+        let mut image = DiscImage::open(&chd_fixture("a-lz.chd")).unwrap();
+        let work = chd_work();
+        assert_eq!(work.each_ref().map(|w| w.len() * 4), super::chd::WORK_PIECES);
+        image.lend_chd_work(work);
+        assert!(!image.needs_chd_work());
+        let mut sector = [0; SECTOR_SIZE];
+        let mut spare = vec![0; CHD_SPARE];
+        image.read_sector_with(150, &mut sector, &mut spare).unwrap();
+        let expected = sector;
+        let work = image.take_chd_work().unwrap();
+        work[0].fill(0);
+        assert!(image.needs_chd_work());
+        assert!(image.read_sector_with(150, &mut sector, &mut spare).is_err());
+        image.lend_chd_work(work);
+        image.read_sector_with(150, &mut sector, &mut spare).unwrap();
+        assert_eq!(sector, expected);
+        // Replacing the pieces must invalidate the cache too.
+        image.lend_chd_work(chd_work());
+        image.read_sector_with(150, &mut sector, &mut spare).unwrap();
+        assert_eq!(sector, expected);
+    }
+}
 
 #[cfg(test)]
 mod rtc_tests {
@@ -211,8 +276,10 @@ mod tests {
             fs::write(dir.join("bad.cue"), format!("FILE \"valid.bin\" BINARY\nTRACK 01 AUDIO\n{indexes}\n")).unwrap();
             assert!(DiscImage::open(&dir.join("bad.cue")).is_err());
         }
-        let error = DiscImage::open(&dir.join("disc.CHD")).err().unwrap();
-        assert!(error.contains("CHD") && error.contains("not supported"));
+        // GB-264: CHDs are read now; a missing one and one that is not a CHD are errors, not panics.
+        assert!(DiscImage::open(&dir.join("disc.CHD")).is_err());
+        fs::write(dir.join("fake.chd"), [0x55; 4096]).unwrap();
+        assert!(DiscImage::open(&dir.join("fake.chd")).is_err());
     }
 
     #[test]
@@ -274,6 +341,44 @@ mod allocations {
         let allocations = COUNT.with(|n| n.replace(None).unwrap());
         result.unwrap();
         assert_eq!(allocations, 0);
+
+        for name in ["a-default.chd", "a-lz.chd", "a-zl.chd", "a-fl.chd", "a-none.chd"] {
+            let mut image = DiscImage::open(&super::chd_fixture(name)).unwrap();
+            image.lend_chd_work(super::chd_work());
+            let mut spare = vec![0; super::disc::CHD_SPARE];
+            // Count from the first read, including decoder and map use.
+            COUNT.with(|n| n.set(Some(0)));
+            let result = image.read_at_with(13, 1502 * SECTOR_SIZE, &mut sector, &mut spare, |_, _| Ok(()));
+            let backwards = image.read_sector_with(150, &mut sector, &mut spare);
+            let allocations = COUNT.with(|n| n.replace(None).unwrap());
+            result.unwrap();
+            backwards.unwrap();
+            assert_eq!(allocations, 0, "{name}");
+        }
+    }
+
+    /// A real CHD (first path of `DISC_REAL_CHDS`): nothing is allocated once it is open.
+    #[test]
+    #[ignore]
+    fn chd_reads_do_not_allocate_after_opening_the_file() {
+        use super::disc::{DiscImage, SECTOR_SIZE};
+        let list = std::env::var("DISC_REAL_CHDS").expect("DISC_REAL_CHDS");
+        let path = list.split('|').find(|p| !p.is_empty()).expect("a path");
+        let mut image = DiscImage::open(std::path::Path::new(path)).unwrap();
+        image.lend_chd_work(super::chd_work());
+        let mut sector = [0; SECTOR_SIZE];
+        let mut spare = vec![0u8; super::disc::CHD_SPARE];
+        image.read_sector_with(150, &mut sector, &mut spare).unwrap();
+        COUNT.with(|n| n.set(Some(0)));
+        // sequential, then a jump back and one far ahead (map checkpoints)
+        let a = image.read_at_with(13, 3000 * SECTOR_SIZE, &mut sector, &mut spare, |_, _| Ok(()));
+        let b = image.read_at_with(0, 16 * SECTOR_SIZE, &mut sector, &mut spare, |_, _| Ok(()));
+        let c = image.read_at_with(40_000 * SECTOR_SIZE as u64, 64 * SECTOR_SIZE, &mut sector, &mut spare, |_, _| Ok(()));
+        let allocations = COUNT.with(|n| n.replace(None).unwrap());
+        a.unwrap();
+        b.unwrap();
+        c.unwrap();
+        assert_eq!(allocations, 0);
     }
 }
 
@@ -319,7 +424,14 @@ mod next_disc {
 
     #[test]
     fn unrelated_files_ignored() {
-        assert_eq!(choose("a.iso", &["a.iso", "b.txt", "c.chd", "d", "e.iso.bak"], &[]), None);
+        assert_eq!(choose("a.iso", &["a.iso", "b.txt", "c.zip", "d", "e.iso.bak"], &[]), None);
+    }
+
+    /// GB-264: a CHD is a disc like a cue or an iso.
+    #[test]
+    fn chd_is_a_disc() {
+        assert_eq!(choose("a.iso", &["a.iso", "b.txt", "c.CHD"], &[]).as_deref(), Some("c.CHD"));
+        assert_eq!(choose("c.chd", &["a.cue", "c.chd"], &[]).as_deref(), Some("a.cue"));
     }
 
     #[test]
@@ -365,6 +477,128 @@ mod real_images {
                 image.read_sector(word(6 + 4 * n), &mut sector).unwrap_or_else(|e| panic!("{path} track {}: {e}", n + 1));
                 image.read_sector(word(5 + 4 * n), &mut sector).unwrap_or_else(|e| panic!("{path} track {}: {e}", n + 1));
             }
+        }
+    }
+}
+
+// GB-321: the game's cheats (`src/core/cheats.rs`), with the types of core.json it reads.
+#[cfg(test)]
+mod ui {
+    #[path = "../../../../src/ui/cheats_data.rs"]
+    mod cheats_data;
+    pub use cheats_data::{CheatsPage, CheatsPageCell};
+}
+
+#[cfg(test)]
+mod util {
+    #[path = "../../../../src/util/atomic_file.rs"]
+    pub mod atomic_file;
+}
+
+#[cfg(test)]
+mod game {
+    #[derive(Clone, Copy)]
+    #[allow(dead_code)]
+    pub enum CheatFormat {
+        Nes,
+        Sms,
+        Snes,
+        Md,
+        Unknown,
+    }
+
+    #[derive(Clone)]
+    pub struct CoreCheats {
+        pub format: CheatFormat,
+        pub address: u32,
+        pub clear: u32,
+        pub max_codes: u32,
+        pub folder: Option<String>,
+    }
+
+    #[path = "../../../../src/core/cheats.rs"]
+    pub mod cheats;
+}
+
+/// Real CHD images, outside the repository: `DISC_REAL_CHDS` lists paths separated by `|`.
+/// Run with `-- --ignored --nocapture`. Every sector of every track is read; the reader checks the
+/// CRC-16 of each hunk it decompresses (sector data and subcode), so a wrong decode of any hunk fails.
+#[cfg(test)]
+mod real_chd {
+    use super::disc::{DiscImage, SECTOR_SIZE};
+    use std::path::Path;
+
+    #[test]
+    #[ignore]
+    fn whole_image_decodes() {
+        let list = std::env::var("DISC_REAL_CHDS").expect("DISC_REAL_CHDS");
+        for path in list.split('|').filter(|p| !p.is_empty()) {
+            let started = std::time::Instant::now();
+            let mut image = DiscImage::open(Path::new(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+            image.lend_chd_work(super::chd_work());
+            let opened = started.elapsed();
+            let toc = image.toc();
+            let word = |i: usize| u32::from_le_bytes(toc[4 * i..4 * i + 4].try_into().unwrap());
+            let tracks = (word(0) & 0xff) as usize;
+            let audio = (0..tracks).filter(|n| word(7 + 4 * n) >> 31 != 0).count();
+            let lead_out = word(1);
+            println!("{path}\n  tracks={tracks} audio={audio} lead-out LBA={lead_out}, work space {:?} bytes, open {:?}",
+                super::chd::WORK_PIECES, opened);
+            let mut sector = [0u8; SECTOR_SIZE];
+            let mut spare = vec![0u8; super::disc::CHD_SPARE];
+            // without the lent space a CHD read is an error, not a panic
+            assert!(image.read_sector(150, &mut sector).is_err());
+            image.read_sector_with(150, &mut sector, &mut spare).unwrap();
+            assert_eq!(&sector[..12], &[0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0], "{path}: sync");
+            assert_eq!(&sector[16..31], b"SEGA SEGASATURN", "{path}: Saturn header");
+            let started = std::time::Instant::now();
+            let mut nonzero_audio = 0u64;
+            for lba in 150..lead_out {
+                image.read_sector_with(lba, &mut sector, &mut spare).unwrap_or_else(|e| panic!("{path} LBA {lba}: {e}"));
+                if lba >= word(4 + 4) && sector.iter().any(|&b| b != 0) {
+                    nonzero_audio += 1;
+                }
+            }
+            let secs = started.elapsed().as_secs_f64();
+            let sectors = (lead_out - 150) as f64;
+            println!("  {} sectors decoded in {:.1} s on this PC = {:.0} sectors/s ({:.1}x the 150 sectors/s of a 2x drive); sectors with data after track 1's start: {nonzero_audio}",
+                sectors, secs, sectors / secs, sectors / secs / 150.0);
+            // backwards and random access: the map checkpoints
+            for lba in [lead_out - 1, 150, lead_out / 2, 151, lead_out - 300] {
+                image.read_sector_with(lba, &mut sector, &mut spare).unwrap_or_else(|e| panic!("{path} LBA {lba}: {e}"));
+            }
+        }
+    }
+}
+
+/// A CHD against the cue sheet it was made from (`chdman createcd`): `DISC_PAIRS` lists
+/// `<cue>|<chd>` pairs separated by `;`. Both must give the same table of contents and the same
+/// bytes for every sector, read forwards and then in a scattered order.
+#[cfg(test)]
+mod chd_pairs {
+    use super::disc::{DiscImage, CHD_SPARE, SECTOR_SIZE};
+    use std::path::Path;
+
+    #[test]
+    #[ignore]
+    fn a_chd_reads_as_its_cue_sheet() {
+        let list = std::env::var("DISC_PAIRS").expect("DISC_PAIRS");
+        for pair in list.split(';').filter(|p| !p.is_empty()) {
+            let (cue, chd) = pair.split_once('|').expect("<cue>|<chd>");
+            let mut plain = DiscImage::open(Path::new(cue)).unwrap_or_else(|e| panic!("{cue}: {e}"));
+            let mut packed = DiscImage::open(Path::new(chd)).unwrap_or_else(|e| panic!("{chd}: {e}"));
+            packed.lend_chd_work(super::chd_work());
+            assert_eq!(plain.toc(), packed.toc(), "{chd}: table of contents");
+            let lead_out = plain.lead_out();
+            let mut spare = vec![0u8; CHD_SPARE];
+            let (mut a, mut b) = ([0u8; SECTOR_SIZE], [0u8; SECTOR_SIZE]);
+            let scattered = (0..lead_out - 150).map(|n| 150 + (n * 7919) % (lead_out - 150));
+            for lba in (150..lead_out).chain(scattered) {
+                plain.read_sector(lba, &mut a).unwrap_or_else(|e| panic!("{cue} LBA {lba}: {e}"));
+                packed.read_sector_with(lba, &mut b, &mut spare).unwrap_or_else(|e| panic!("{chd} LBA {lba}: {e}"));
+                assert!(a == b, "{chd}: LBA {lba} differs");
+            }
+            println!("{chd}: {} sectors as {cue}", lead_out - 150);
         }
     }
 }

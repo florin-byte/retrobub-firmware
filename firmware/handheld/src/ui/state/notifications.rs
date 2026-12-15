@@ -1,9 +1,9 @@
 use std::{cell::RefCell, time::Duration};
 
-use slint::{ComponentHandle, TimerMode};
+use crate::ui::timer::TimerMode;
 
-use super::super::slint::Backend;
 use super::UiState;
+use crate::ui::chrome;
 
 /// Down time between showing two notifications
 const INTERVAL: Duration = Duration::from_millis(500);
@@ -49,18 +49,13 @@ impl UiState {
         }
 
         self.notification_active = true;
-        let root = self.root.unwrap();
-        let backend = root.global::<Backend>();
-        backend.set_notification_visible(true);
-        backend.set_notification_text(notification.text.into());
+        chrome::with(|c| c.set_note(Some(notification.text)));
 
         // First timer: showing the
         self.notification_timer
             .start(TimerMode::SingleShot, notification.duration, move || {
                 let inner = state.borrow_mut();
-                let root = inner.root.unwrap();
-                let backend = root.global::<Backend>();
-                backend.set_notification_visible(false);
+                chrome::with(|c| c.set_note(None));
 
                 // After a delay, show the next one.
                 inner

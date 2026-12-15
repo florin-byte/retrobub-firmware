@@ -8,7 +8,11 @@ const SYSTEM_DATA_LABEL: &CStr = c"system_data";
 pub fn mount_system_data() -> Result<(), EspError> {
     // Mount it with VFS.
     let config = esp_idf_sys::esp_vfs_fat_mount_config_t {
-        max_files: 4,
+        // GB-315: every slot is a 4 KB buffer allocated at mount, open or not. At most two files of
+        // /system are ever open at once: one by whoever holds `CoreManager` (bitstream, then each BIOS,
+        // one after the other; `main` opens the boot bitstream only before the first core) and one by
+        // the `cart_backup` thread (its firmware). A third open here would fail: raise this first.
+        max_files: 2,
         format_if_mount_failed: false,
         allocation_unit_size: 0,
         disk_status_check_enable: false,

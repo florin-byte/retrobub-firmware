@@ -1,5 +1,4 @@
 use enum_map::{Enum, EnumMap};
-use slint::platform::{Key, WindowEvent};
 use std::time::{Duration, Instant};
 
 const REPEAT_INITIAL_DELAY: Duration = Duration::from_millis(450);
@@ -31,38 +30,6 @@ pub type ButtonMap = EnumMap<Button, bool>;
 pub enum ButtonEvent {
     Pressed(Button, bool),
     Released(Button),
-}
-
-impl From<ButtonEvent> for slint::platform::WindowEvent {
-    fn from(val: ButtonEvent) -> Self {
-        let button = match val {
-            ButtonEvent::Pressed(b, _) => b,
-            ButtonEvent::Released(b) => b,
-        };
-        let text: slint::SharedString = match button {
-            Button::A => "a".into(),
-            Button::B => "b".into(),
-            Button::X => "x".into(),
-            Button::Y => "y".into(),
-            Button::Up => Key::UpArrow.into(),
-            Button::Down => Key::DownArrow.into(),
-            Button::Left => Key::LeftArrow.into(),
-            Button::Right => Key::RightArrow.into(),
-            Button::L => "l".into(),
-            Button::R => "r".into(),
-            Button::Start => "Start".into(),
-            Button::Select => "Select".into(),
-            Button::Home => "Home".into(),
-            Button::VolUp => "VolUp".into(),
-            Button::VolDown => "VolDown".into(),
-            Button::Power => "Power".into(),
-        };
-        match val {
-            ButtonEvent::Pressed(_, false) => WindowEvent::KeyPressed { text },
-            ButtonEvent::Pressed(_, true) => WindowEvent::KeyPressRepeated { text },
-            ButtonEvent::Released(_) => WindowEvent::KeyReleased { text },
-        }
-    }
 }
 
 struct ButtonState {

@@ -1,109 +1,25 @@
-use std::{cell::RefCell, rc::Rc, time::Duration};
-
-use super::super::slint::Backend;
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use std::{cell::RefCell, time::Duration};
 
 use crate::{
     device::Device,
-    ui::slint::{CoreSettingType, ScreenId},
+    ui::cheats_page,
+    ui::game_pages,
+    ui::game_screen::{self, Action},
+    ui::settings_panel,
+    ui::shell::ScreenId,
+    ui::timer::TimerMode,
     worker,
 };
 
 use super::UiState;
 
-/// A cell of the Cheats page.
-pub struct CheatsPageCell {
-    pub id: u16,
-    pub text: String,
-    pub on: bool,
-    /// One of a list: only one can be on.
-    pub radio: bool,
-}
-
-/// A row of the Cheats page: a section header, or cells.
-pub struct CheatsPageRow {
-    pub header: Option<String>,
-    pub cells: Vec<CheatsPageCell>,
-}
-
-/// The Cheats page: its rows, the bar text of each cell (by id), the number of cheats on.
-pub struct CheatsPage {
-    pub rows: Vec<CheatsPageRow>,
-    pub details: Vec<String>,
-    /// For each cell id: its row and the cells above, below, left and right (itself at an edge).
-    pub nav: Vec<[u16; 5]>,
-    pub on_count: u32,
-}
-
-pub struct CoreSettingUiItem {
-    pub id: u16,
-    pub label: SharedString,
-    pub setting_type: CoreSettingType,
-    pub value: u32,
-    pub choices: Vec<SharedString>,
-}
-
 impl UiState {
     /// Set up the "Game" screen.
-    pub(super) fn setup_game(&mut self, state: &'static RefCell<UiState>, _device: &mut Device) {
-        let root = self.root.unwrap();
-        let backend = root.global::<Backend>();
-
-        let choices = Rc::new(RefCell::new(Vec::<crate::link::Partner>::new()));
-        let choices_ = choices.clone();
-        let weak = root.as_weak();
-        backend.on_link_partners_load(move || {
-            let Some(root) = weak.upgrade() else { return };
-            let list = crate::link::partners();
-            let mut labels = vec![SharedString::from("Any — pair automatically")];
-            labels.extend(list.iter().map(|p| {
-                let suffix = if p.seen { "" } else { " — not seen" };
-                SharedString::from(format!("{} ({:02X}{:02X}){}", p.name, p.mac[4], p.mac[5], suffix))
-            }));
-            *choices_.borrow_mut() = list;
-            root.global::<Backend>().set_link_partners(ModelRc::from(Rc::new(VecModel::from(labels))));
-        });
-        backend.on_link_partner_choose(move |index| {
-            if index == 0 { crate::link::set_partner(None); }
-            else if let Some(peer) = choices.borrow().get((index - 1) as usize) {
-                crate::link::set_partner(Some(peer.mac));
-            }
-        });
-
-        let weak = root.as_weak();
-        backend.on_link_fast_gb_toggle(move || {
-            let enabled = !crate::link::fast_gb();
-            crate::link::set_fast_gb(enabled);
-            if let Some(root) = weak.upgrade() {
-                root.global::<Backend>().set_link_fast_gb(enabled);
-            }
-        });
-        backend.set_link_fast_gb(crate::link::fast_gb());
-
-        backend.on_link_toggle(|| {
-            if crate::link::status().state == crate::link::State::Off {
-                crate::link::request_start();
-            } else {
-                crate::link::request_stop();
-            }
-        });
-        let weak = root.as_weak();
-        // What the waiting room shows now (the properties are set only when it changes), the
-        // frame count of the last tick and for how many ticks it has stood still.
+    pub(super) fn setup_game(&mut self, _state: &'static RefCell<UiState>, _device: &mut Device) {
+        // What the waiting room shows now (it is told only when it changes), the frame count of the
+        // last tick, for how many ticks it has stood still, and whether the two games had diverged.
         let room = RefCell::new((RoomView::default(), 0u32, 0u32, false));
-        // A in the waiting room: play together, or, when only the saves differ, play without them.
-        backend.on_link_room_accept(|| {
-            use crate::link::{SessionPhase, SessionWhy};
-            let session = crate::link::session();
-            if session.phase == SessionPhase::Refused && session.why == SessionWhy::Save {
-                worker::send(worker::Message::SyncBlankSave);
-            } else {
-                crate::link::session_accept();
-            }
-        });
-        self.link_timer.start(slint::TimerMode::Repeated, Duration::from_millis(500), move || {
-            let Some(root) = weak.upgrade() else { return };
-            let backend = root.global::<Backend>();
+        self.link_timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
             // GB-162: the waiting room of a two-core link game.
             {
                 use crate::link::SessionPhase as Phase;
@@ -122,159 +38,198 @@ impl UiState {
                         crate::ui::Notification::new_long("Dual Core Link out of sync".to_string())));
                 }
                 shown.3 = diverged;
+                // GB-367: nothing to work out twice a second while no link game is on and the
+                // room is not shown (the main menu, a game played alone).
+                let idle = session.phase == Phase::Off && shown.0 == RoomView::default();
                 let partner = match session.phase {
                     Phase::Off | Phase::Diverged => String::new(),
                     _ => crate::link::status().partner,
                 };
-                let view = RoomView::new(&session, &partner, &crate::link::game_title(), shown.2 >= 2);
+                let view = if idle {
+                    RoomView::default()
+                } else {
+                    RoomView::new(&session, &partner, &crate::link::game_title(), shown.2 >= 2)
+                };
                 if view != shown.0 {
-                    backend.set_link_room_status(view.status.as_str().into());
-                    backend.set_link_room_lines(ModelRc::from(Rc::new(VecModel::from(
-                        view.lines.iter().map(|l| SharedString::from(l.as_str())).collect::<Vec<_>>()))));
-                    backend.set_link_room_hint(view.hint.into());
-                    backend.set_link_room_can_exit(view.can_exit);
-                    backend.set_link_room_can_accept(view.can_accept);
-                    backend.set_link_room_open(!view.status.is_empty());
+                    game_pages::with(|p| p.set_room((!view.status.is_empty()).then(|| view.room())));
                     shown.0 = view;
                 }
             }
-            if !backend.get_link_page_open() { return; }
-            let status = crate::link::status();
-            let (text, detail) = match status.page_state {
-                1 => ("Searching...".to_string(), format!("Channel: {}", status.channel)),
-                2 => (format!("Connected to \"{}\"", status.partner), format!("Channel: {}", status.channel)),
-                3 => ("Partner lost".to_string(), format!("Waiting for \"{}\"...", status.partner)),
-                4 => ("Not enough memory".to_string(), String::new()),
-                _ => ("Off".to_string(), String::new()),
-            };
-            backend.set_link_status(text.into());
-            backend.set_link_detail(detail.into());
-            backend.set_link_active(status.state != crate::link::State::Off);
-            backend.set_link_fast_gb(crate::link::fast_gb());
-        });
-
-        backend.on_game_set_focused(move |focused| {
-            worker::send(worker::Message::CoreFocusChanged(focused));
-        });
-
-        backend.on_game_reset(move || {
-            worker::send(worker::Message::ResetCore);
-        });
-
-        backend.on_game_settings_load(move || {
-            // Clear existing settings
-            let state = state.borrow_mut();
-            let root: crate::ui::slint::MainWindow = state.root.unwrap();
-            let backend = root.global::<Backend>();
-            backend.set_core_settings(ModelRc::default());
-
-            // Fetch new settings
-            worker::send(worker::Message::CoreSettingsLoad);
-        });
-        backend.on_cheats_load(move || worker::send(worker::Message::CheatsLoad));
-        backend.on_cheat_activate(move |id| worker::send(worker::Message::CheatActivate(id as u16)));
-        backend.on_cheats_all_off(move || worker::send(worker::Message::CheatsAllOff));
-        backend.on_cheats_page_open(move |open| worker::send(worker::Message::CheatsPageOpen(open)));
-
-        backend.on_game_settings_set(move |id, value| {
-            worker::send(worker::Message::CoreSettingChanged {
-                id: id as u16,
-                value: value as u32,
-            });
-        });
-
-        backend.on_game_exit(move || {
-            // Release the Cheats model before constructing the next screen.
-            state.borrow_mut().game_cheats_available(false);
-            // GB-163: the next screen needs the memory the game and the radio hold, so wait until
-            // the worker has saved and stopped the radio (it loads the boot bitstream right
-            // after, which also avoids a screen flash). A stuck worker must not hold the UI.
-            let (released, wait) = std::sync::mpsc::channel();
-            worker::send(worker::Message::ExitCore(Some(released)));
-            if wait.recv_timeout(Duration::from_secs(3)).is_err() {
-                log::error!("Exit core: memory not released after 3 s, going on");
-            }
-            // Go back to the menu
-            let (root, game_cartridge) = {
-                let state = state.borrow_mut();
-                (state.root.unwrap(), state.game_cartridge)
-            };
-            if game_cartridge {
-                root.invoke_set_screen(ScreenId::MainMenu);
-            } else {
-                root.invoke_set_screen(ScreenId::Cores);
+            if game_pages::with(|p| p.link_open()) {
+                link_page_refresh();
             }
         });
     }
 
     pub fn game_cheats_available(&mut self, available: bool) {
-        let root = self.root.unwrap();
-        let backend = root.global::<Backend>();
-        backend.set_cheats_available(available);
+        let actions = game_screen::with(|g| g.set_cheats(available));
+        carry_out(actions);
         if !available {
-            backend.set_cheat_cells(ModelRc::default());
-            backend.set_cheat_details(ModelRc::default());
-            backend.set_cheats_on(0);
+            cheats_page::with(|p| p.close());
         }
     }
 
-    pub fn game_cheats_page(&mut self, page: CheatsPage) {
-        use crate::ui::slint::CheatCell;
-
-        let root = self.root.unwrap();
-        let backend = root.global::<Backend>();
-        if !backend.get_cheats_available() {
+    pub fn game_cheats_page(&mut self, page: crate::ui::CheatsPage) {
+        if !game_screen::with(|g| g.has_cheats()) {
             return;
         }
 
-        fn display_text(mut text: String, limit: usize) -> SharedString {
+        fn display_text(mut text: String, limit: usize) -> String {
             let mut chars = text.char_indices();
             if let Some((byte, _)) = chars.nth(limit - 1) {
                 if chars.next().is_some() {
                     text.truncate(byte);
                     text.push('…');
+                    text.shrink_to_fit();
                 }
             }
-            text.into()
+            text
         }
 
-        let mut cells = Vec::with_capacity(page.nav.len());
-        for row in page.rows.into_iter().filter(|row| row.header.is_none()) {
-            cells.extend(row.cells.into_iter().map(|cell| CheatCell {
-                id: cell.id as i32,
-                text: display_text(cell.text, 11),
-                on: cell.on,
-                radio: cell.radio,
-            }));
+        let mut cells = Vec::with_capacity(page.cells.len());
+        let mut details = Vec::with_capacity(page.cells.len());
+        for (id, cell) in page.cells.into_iter().enumerate() {
+            cells.push(cheats_page::Cell { id: id as u16, text: display_text(cell.text, 28), on: cell.on });
+            details.push(display_text(cell.detail, 120));
         }
-        let details: Vec<SharedString> = page
-            .details
-            .into_iter()
-            .map(|text| display_text(text, 56))
-            .collect();
-
-        backend.set_cheat_cells(ModelRc::from(Rc::new(VecModel::from(cells))));
-        backend.set_cheat_details(ModelRc::from(Rc::new(VecModel::from(details))));
-        backend.set_cheats_on(page.on_count as i32);
+        cheats_page::with(|p| p.set(cells, details));
     }
 
-    pub fn game_settings_list(&mut self, list: Vec<CoreSettingUiItem>) {
-        let list = ModelRc::from(Rc::new(VecModel::from(
-            list.into_iter()
-                .map(|item| crate::ui::slint::CoreSetting {
-                    id: item.id as i32,
-                    label: item.label,
-                    r#type: item.setting_type,
-                    value: item.value as i32,
-                    choices: ModelRc::from(Rc::new(VecModel::from(item.choices))),
-                })
-                .collect::<Vec<_>>(),
-        )));
-
-        let root = self.root.unwrap();
-        let backend = root.global::<Backend>();
-        backend.set_core_settings(list);
+    /// Which cells of the Cheats page are on, after a change.
+    pub fn game_cheats_on(&mut self, on: Vec<bool>) {
+        cheats_page::with(|p| p.set_on(&on));
     }
+
+    pub fn game_settings_list(&mut self, list: Vec<settings_panel::Item>) {
+        settings_panel::with(|panel| panel.set_items(list));
+        // The in-game menu with its Settings open: the point of a game with the least memory left.
+        crate::link::log_memory_now("game-settings");
+    }
+}
+
+/// "Exit Core", or leaving the waiting room: the core is stopped and the screen the game was
+/// started from is shown again.
+fn exit() {
+    let Some(state) = super::current() else { return };
+    // Release the cheats before the next screen is shown.
+    state.borrow_mut().game_cheats_available(false);
+    // Exit Core is chosen with the menu on screen: nothing of it may stay there.
+    game_screen::with(|g| g.leave());
+    // GB-163: the next screen needs the memory the game and the radio hold, so wait until
+    // the worker has saved and stopped the radio (it loads the boot bitstream right
+    // after, which also avoids a screen flash). A stuck worker must not hold the UI.
+    // GB-382: a signal, not a channel (see `util/signal.rs`).
+    let released = crate::util::signal::Signal::new();
+    worker::send(worker::Message::ExitCore(Some(released.clone())));
+    if !released.wait(Duration::from_secs(3)) {
+        log::error!("Exit core: memory not released after 3 s, going on");
+    }
+    // Go back to the menu
+    let (cartridge, games) = {
+        let state = state.borrow();
+        (state.game_cartridge, state.game_from_games)
+    };
+    super::set_screen(if cartridge {
+        ScreenId::MainMenu
+    } else if games {
+        ScreenId::Games
+    } else {
+        ScreenId::Cores
+    });
+}
+
+/// Do what `game_screen` asks for after an event. Never called from inside `game_screen::with`: Exit
+/// comes back to it.
+pub(crate) fn carry_out(actions: game_screen::Actions) {
+    for action in actions.iter() {
+        match action {
+            Action::StatusBar(shown) => crate::ui::chrome::with(|c| c.set_status(shown)),
+            Action::GameFocused(focused) => worker::send_focus(focused),
+            Action::SettingsLoad => {
+                // Nothing of the last game's settings is shown while the core answers.
+                settings_panel::with(|panel| panel.set_items(Vec::new()));
+                worker::send(worker::Message::CoreSettingsLoad);
+            }
+            Action::Setting { id, value } => worker::send(worker::Message::CoreSettingChanged { id, value }),
+            Action::CheatsPageOpen(open) => worker::send(worker::Message::CheatsPageOpen(open)),
+            Action::CheatsLoad => worker::send(worker::Message::CheatsLoad),
+            Action::CheatActivate(id) => worker::send(worker::Message::CheatActivate(id)),
+            Action::CheatsAllOff => worker::send(worker::Message::CheatsAllOff),
+            Action::Reset => worker::send(worker::Message::ResetCore),
+            Action::Exit | Action::RoomExit => exit(),
+            Action::LinkPage(open) => {
+                if open {
+                    link_page_refresh();
+                }
+            }
+            Action::LinkToggle => {
+                if crate::link::status().state == crate::link::State::Off {
+                    crate::link::request_start();
+                } else {
+                    crate::link::request_stop();
+                }
+                link_page_refresh();
+            }
+            Action::LinkFastGb => {
+                crate::link::set_fast_gb(!crate::link::fast_gb());
+                link_page_refresh();
+            }
+            Action::LinkPartnersLoad => {
+                let list = crate::link::partners();
+                let mut labels = vec!["Any — pair automatically".to_string()];
+                labels.extend(list.iter().map(|p| {
+                    let suffix = if p.seen { "" } else { " — not seen" };
+                    format!("{} ({:02X}{:02X}){}", p.name, p.mac[4], p.mac[5], suffix)
+                }));
+                PARTNERS.with(|choices| *choices.borrow_mut() = list);
+                game_pages::with(|p| p.open_partners(labels));
+            }
+            Action::LinkPartner(index) => {
+                // The first entry of the list is "Any".
+                if index == 0 {
+                    crate::link::set_partner(None);
+                } else if let Some(peer) = PARTNERS.with(|choices| choices.borrow().get(index - 1).map(|p| p.mac)) {
+                    crate::link::set_partner(Some(peer));
+                }
+            }
+            // A in the waiting room: play together, or, when only the saves differ, play without them.
+            Action::RoomAccept => {
+                use crate::link::{SessionPhase, SessionWhy};
+                let session = crate::link::session();
+                if session.phase == SessionPhase::Refused && session.why == SessionWhy::Save {
+                    worker::send(worker::Message::SyncBlankSave);
+                } else {
+                    crate::link::session_accept();
+                }
+            }
+        }
+    }
+    // No redraw is asked for here: most buttons of a running game give no action, and the UI loop
+    // draws a frame when one of the firmware's panels has something new.
+}
+
+thread_local! {
+    /// The partners the open list of the link's page was made from, in its order after "Any".
+    static PARTNERS: RefCell<Vec<crate::link::Partner>> = const { RefCell::new(Vec::new()) };
+}
+
+/// What the page of the wireless link says, read from the radio now.
+fn link_page_refresh() {
+    let status = crate::link::status();
+    let (text, detail) = match status.page_state {
+        1 => ("Searching...".to_string(), format!("Channel: {}", status.channel)),
+        2 => (format!("Connected to \"{}\"", status.partner), format!("Channel: {}", status.channel)),
+        3 => ("Partner lost".to_string(), format!("Waiting for \"{}\"...", status.partner)),
+        4 => ("Not enough memory".to_string(), String::new()),
+        _ => ("Off".to_string(), String::new()),
+    };
+    let link = game_pages::Link {
+        status: text,
+        detail,
+        active: status.state != crate::link::State::Off,
+        fast_gb: crate::link::fast_gb(),
+    };
+    game_pages::with(|p| p.set_link(link));
 }
 
 /// GB-162: what the waiting room of a link game shows. The first line says who this console is
@@ -355,5 +310,15 @@ impl RoomView {
                 lines(&["The Dual Core Link game is over."]), EXIT, true, false),
         };
         RoomView { status, lines, hint, can_exit, can_accept }
+    }
+
+    fn room(&self) -> game_pages::Room {
+        game_pages::Room {
+            status: self.status.clone(),
+            lines: self.lines.clone(),
+            hint: self.hint,
+            can_exit: self.can_exit,
+            can_accept: self.can_accept,
+        }
     }
 }

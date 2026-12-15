@@ -47,6 +47,28 @@ void gamebub_cwl_status(gamebub_cwl_status_t *out);
 // Read ESP-IDF panic metadata without duplicating its private struct layout in Rust.
 const char *gamebub_crash_reason(const void *info);
 
+// GB-381: what a crash leaves for the next start.
+#define GAMEBUB_CRASH_DUMP_MAGIC 0xD0C0381u
+#define GAMEBUB_CRASH_STACK_WORDS 384
+#define GAMEBUB_CRASH_TASKS 20
+typedef struct {
+    char name[12];
+    uint32_t stack_start;
+    uint32_t stack_free;
+} gamebub_crash_task_t;
+typedef struct {
+    uint32_t magic;
+    // pc, ps, a0..a15, exccause, excvaddr
+    uint32_t regs[20];
+    uint32_t stack_at;
+    uint32_t stack_words;
+    uint32_t stack[GAMEBUB_CRASH_STACK_WORDS];
+    uint32_t tasks;
+    gamebub_crash_task_t task[GAMEBUB_CRASH_TASKS];
+} gamebub_crash_dump_t;
+void gamebub_crash_capture(const void *info);
+gamebub_crash_dump_t *gamebub_crash_dump(void);
+
 // Page states: Off, Searching, Connected, Partner lost, Not enough memory.
 uint32_t gamebub_cwl_page_state(uint32_t state, uint32_t connected_before, uint32_t no_memory);
 

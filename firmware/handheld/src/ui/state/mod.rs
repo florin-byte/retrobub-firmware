@@ -1,24 +1,34 @@
 use std::{cell::RefCell, collections::VecDeque, path::PathBuf, time::Duration};
 
-use slint::{ComponentHandle, Timer, TimerMode, Weak};
 use static_cell::StaticCell;
 
 use crate::kvs;
+use crate::ui::chrome;
+use crate::ui::shell::{self, ScreenId, Theme};
+use crate::ui::timer::{Timer, TimerMode};
+use crate::ui::{game_screen, power_menu};
 use crate::{core::CoreManager, device::Device};
-
-use super::slint::{
-    Backend, MainWindow, ScreenId, SettingDatetime, SettingEntry, SettingType, SettingValue,
-};
 
 mod cores;
 mod game;
+mod games;
+pub(crate) use games::{carry_out as carry_out_games, close as games_close, fill as games_fill, open as games_open};
+pub(crate) use games::{loaded as games_loaded, opened as games_opened, run_failed as games_run_failed};
+pub(crate) use games::{worker_close as games_worker_close, worker_favorite as games_worker_favorite, worker_open as games_worker_open, worker_read as games_worker_read, worker_run as games_worker_run, Answer as GamesOpened};
+pub(crate) use cores::carry_out as carry_out_cores;
+pub(crate) use cores::picture_fill as cores_picture_fill;
+pub(crate) use cores::picture_read as cores_picture_read;
+pub(crate) use game::carry_out as carry_out_game;
+pub(crate) use settings::carry_out as carry_out_settings;
+pub(crate) use tools::{battery as tools_battery, carry_out as carry_out_tools, carry_out_info};
 mod main_menu;
+pub(crate) use main_menu::carry_out as carry_out_main_menu;
 pub mod notifications;
 mod settings;
 mod setup;
+pub(crate) use setup::carry_out as carry_out_setup;
 mod tools;
 
-pub use game::{CheatsPage, CheatsPageCell, CheatsPageRow, CoreSettingUiItem};
 
 const LEVEL_INCREMENT: i32 = 5;
 
@@ -29,8 +39,6 @@ pub(super) enum LevelSetting {
 }
 
 pub struct UiState {
-    root: Weak<MainWindow>,
-
     level_bar_timer: Timer,
 
     notification_timer: Timer,
@@ -38,47 +46,53 @@ pub struct UiState {
     notification_active: bool,
 
     game_cartridge: bool,
+    /// GB-348: the game was started from the Games screen, which is shown again after it.
+    game_from_games: bool,
     settings: settings::SettingsState,
     core_file_select_directory: PathBuf,
     core_file_select_filename: String,
     /// The game chosen while "Play / Dual Core Link" is asked.
     core_file_select_pending: Option<(PathBuf, String)>,
-    core_file_select_timer: Timer,
     clock_timer: Timer,
     link_timer: Timer,
 }
 
 static UI_STATE: StaticCell<RefCell<UiState>> = StaticCell::new();
 
+thread_local! {
+    /// The state of the UI thread, for what is not handed it (a change of screen, leaving a game).
+    static CURRENT: std::cell::Cell<Option<&'static RefCell<UiState>>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn current() -> Option<&'static RefCell<UiState>> {
+    CURRENT.with(|c| c.get())
+}
+
 impl UiState {
-    pub fn new(root: &MainWindow, device: &mut Device) -> &'static RefCell<Self> {
+    pub fn new(device: &mut Device) -> &'static RefCell<Self> {
         let state = UI_STATE.init_with(|| {
             RefCell::new(UiState {
-                root: root.as_weak(),
                 level_bar_timer: Timer::default(),
                 notification_timer: Timer::default(),
                 notification_queue: VecDeque::new(),
                 notification_active: false,
                 game_cartridge: false,
+                game_from_games: false,
                 settings: settings::SettingsState::default(),
                 core_file_select_directory: PathBuf::new(),
                 core_file_select_filename: String::new(),
                 core_file_select_pending: None,
-                core_file_select_timer: Timer::default(),
                 clock_timer: Timer::default(),
                 link_timer: Timer::default(),
             })
         });
+        CURRENT.with(|c| c.set(Some(state)));
         state.borrow_mut().setup(state, device);
         state
     }
 
     pub fn update_battery_level(&mut self, level: f32, is_charging: bool) {
-        let level = level.round() as i32;
-        let root = self.root.unwrap();
-        let backend = root.global::<Backend>();
-        backend.set_battery_level(level);
-        backend.set_battery_charging(is_charging);
+        chrome::with(|c| c.set_battery(level.round() as i32, is_charging));
     }
 
     pub(super) fn adjust_level(&self, setting: LevelSetting, up: bool) {
@@ -87,81 +101,67 @@ impl UiState {
         } else {
             -LEVEL_INCREMENT
         };
-        let root = self.root.unwrap();
-        let backend = root.global::<Backend>();
-
+        let which = match setting {
+            LevelSetting::Volume => chrome::Level::Volume,
+            LevelSetting::Brightness => chrome::Level::Brightness,
+        };
+        let level = (chrome::with(|c| c.level(which)) + delta).clamp(0, 100);
+        chrome::with(|c| {
+            c.set_level(which, level);
+            c.show_level(Some(which));
+        });
         match setting {
             LevelSetting::Volume => {
-                let level = (backend.get_volume_level() + delta).clamp(0, 100);
-                backend.set_volume_level(level);
-                backend.set_volume_visible(true);
-                backend.set_brightness_visible(false);
                 let volume = ((level * (u8::MAX as i32) + 50) / 100) as u8;
                 Device::lock().dac.set_volume(volume).unwrap();
                 kvs::keys::VOLUME.set(&volume);
             }
             LevelSetting::Brightness => {
-                let level = (backend.get_brightness_level() + delta).clamp(0, 100);
-                backend.set_brightness_level(level);
-                backend.set_brightness_visible(true);
-                backend.set_volume_visible(false);
                 let brightness = (level as f32) / 100.0;
                 Device::lock().set_brightness(brightness);
                 kvs::keys::BRIGHTNESS.set(&brightness);
             }
         }
 
-        let weak = self.root.clone();
-        self.level_bar_timer.start(
-            TimerMode::SingleShot,
-            Duration::from_millis(1000),
-            move || {
-                if let Some(root) = weak.upgrade() {
-                    let backend = root.global::<Backend>();
-                    backend.set_volume_visible(false);
-                    backend.set_brightness_visible(false);
-                }
-            },
-        );
+        self.level_bar_timer.start(TimerMode::SingleShot, Duration::from_millis(1000), || {
+            chrome::with(|c| c.show_level(None));
+        });
     }
 
     fn setup(&mut self, state: &'static RefCell<UiState>, device: &mut Device) {
-        let root = self.root.unwrap();
-        let backend = root.global::<Backend>();
-
         let battery_level = device.fuel_gauge.get_battery_level().unwrap_or(0.0);
         let is_charging = device.get_vbus_pgood() && device.get_battery_is_charging();
         self.update_battery_level(battery_level, is_charging);
-        backend.set_volume_level(((kvs::keys::VOLUME.get().unwrap() as i32) * 100 + 127) / 255);
-        backend.set_brightness_level((kvs::keys::BRIGHTNESS.get().unwrap() * 100.0).round() as i32);
-        backend.set_hardware_version(crate::hwinfo::get_hardware_version().to_string().into());
-        backend.set_hardware_serial(crate::hwinfo::get_serial_number().to_string().into());
-        backend.set_firmware_version(env!("CARGO_PKG_VERSION").into());
-        backend.set_device_rev2(cfg!(feature = "rev2"));
-        backend.set_sdcard_mounted(std::fs::exists("/sdcard").unwrap_or(false));
+        chrome::with(|c| {
+            c.set_level(chrome::Level::Volume, ((kvs::keys::VOLUME.get().unwrap() as i32) * 100 + 127) / 255);
+            c.set_level(chrome::Level::Brightness, (kvs::keys::BRIGHTNESS.get().unwrap() * 100.0).round() as i32);
+        });
+        shell::with(|s| {
+            s.hardware_version = crate::hwinfo::get_hardware_version().to_string();
+            s.hardware_serial = crate::hwinfo::get_serial_number().to_string();
+            s.firmware_version = env!("CARGO_PKG_VERSION").into();
+            s.mounted = std::fs::exists("/sdcard").unwrap_or(false);
+        });
 
         // Status bar clock, the 12/24-hour preference and the theme, refreshed once per second.
         let applied_theme = std::cell::Cell::new(None::<(i32, bool)>);
         let update_clock = {
-            let root = self.root.clone();
             move || {
-                let Some(root) = root.upgrade() else { return };
                 let dark = kvs::keys::DARK_MODE.get().unwrap_or(false);
                 let theme = kvs::keys::UI_THEME.get().unwrap_or(0);
                 if applied_theme.get() != Some((theme, dark)) {
-                    apply_theme(&root, theme, dark);
+                    shell::with(|s| s.theme = theme_colors(theme, dark));
                     applied_theme.set(Some((theme, dark)));
                 }
-                let backend = root.global::<Backend>();
                 let use_24h = kvs::keys::TIME_24H.get().unwrap_or(false);
                 let local = crate::util::localtime::to_local(time::OffsetDateTime::now_utc());
                 let text = crate::util::localtime::format_clock(local, use_24h);
-                if backend.get_time_24h() != use_24h {
-                    backend.set_time_24h(use_24h);
-                }
-                if backend.get_clock_text().as_str() != text {
-                    backend.set_clock_text(text.into());
-                }
+                let easy = kvs::keys::MENU_STYLE.get().unwrap_or(0) == 1;
+                shell::with(|s| {
+                    s.time_24h = use_24h;
+                    s.easy = easy;
+                });
+                chrome::with(|c| c.set_clock(&text));
             }
         };
         update_clock();
@@ -172,26 +172,16 @@ impl UiState {
         let themed = kvs::keys::DARK_MODE.get().unwrap_or(false)
             || kvs::keys::UI_THEME.get().unwrap_or(0) != 0;
         if themed {
-            let root = self.root.clone();
-            Timer::single_shot(Duration::from_millis(1300), move || {
-                if let Some(root) = root.upgrade() {
-                    root.invoke_end_boot_transparency();
-                }
-            });
+            Timer::single_shot(Duration::from_millis(1300), || shell::with(|s| s.end_boot_transparency()));
         }
         self.clock_timer
             .start(TimerMode::Repeated, Duration::from_secs(1), update_clock);
 
-        self.setup_setup(state, device);
-        self.setup_main_menu(state, device);
         self.setup_game(state, device);
-        self.setup_tools(state, device);
-        self.setup_settings(state, device);
-        self.setup_cores(state, device);
 
         // Check for first boot
         if kvs::keys::SETUP_STAGE.get().unwrap_or_default() == 0 {
-            root.invoke_set_screen(ScreenId::Setup);
+            set_screen(ScreenId::Setup);
         }
 
         // Firmware update notification.
@@ -209,34 +199,70 @@ impl UiState {
                 }
             }
         }
+    }
+}
 
-        backend.on_screen_enter(move |screen| {
-            // Called when a new screen is entered, before the new frame is rendered.
-            log::info!("Screen enter: {:?}", screen);
-            if screen == ScreenId::Settings {
-                state.borrow_mut().on_settings_enter()
-            }
-        });
+/// Show a screen. Before its first frame is drawn, it sets its status bar and title.
+pub(crate) fn set_screen(screen: ScreenId) {
+    log::info!("Screen enter: {:?}", screen);
+    shell::with(|s| s.set_screen(screen));
+    chrome::with(|c| c.enter(chrome_screen(screen)));
+    // GB-342: another screen closes the power menu.
+    if power_menu::with(|m| m.open()) {
+        power_menu::with(|m| m.set_open(false));
+        power_menu_changed(false);
+    }
+    if screen == ScreenId::Settings {
+        if let Some(state) = current() {
+            state.borrow_mut().on_settings_enter()
+        }
+    }
+}
 
-        backend.on_power_off(|| {
+/// GB-342: the power menu was opened or closed. Over a game, the game's screen is told: it opens
+/// its menu under the power menu and leaves it the buttons.
+pub fn power_menu_changed(open: bool) {
+    if !open || shell::with(|s| s.screen()) == ScreenId::Game {
+        let actions = game_screen::with(|g| g.set_power_menu(open));
+        carry_out_game(actions);
+    }
+}
+
+/// GB-342: what a button did in the power menu.
+pub fn carry_out_power(action: Option<power_menu::Action>) {
+    match action {
+        Some(power_menu::Action::PowerOff) => {
             CoreManager::lock().prepare_for_power_off();
             Device::lock().power_off();
-        });
-
-        backend.on_reboot(|| {
+        }
+        Some(power_menu::Action::Reboot) => {
             CoreManager::lock().prepare_for_power_off();
             Device::lock().reboot();
-        });
+        }
+        Some(power_menu::Action::Closed) => power_menu_changed(false),
+        None => {}
+    }
+}
 
-        // Utility function: add datetime with delta
-        backend.on_datetime_add(settings::settings_datetime_add);
+/// GB-341: a screen as the status bar knows it.
+fn chrome_screen(screen: ScreenId) -> chrome::Screen {
+    match screen {
+        ScreenId::Setup => chrome::Screen::Setup,
+        ScreenId::MainMenu => chrome::Screen::MainMenu,
+        ScreenId::Game => chrome::Screen::Game,
+        ScreenId::Settings => chrome::Screen::Settings,
+        ScreenId::Tools => chrome::Screen::Tools,
+        ScreenId::Error => chrome::Screen::Error,
+        ScreenId::About => chrome::Screen::About,
+        ScreenId::Cores => chrome::Screen::Cores,
+        ScreenId::Games => chrome::Screen::Games,
     }
 }
 
 /// Theme names, as shown in Settings (index = `UI_THEME`).
 pub const THEME_NAMES: &[&str] = &["Game Bub", "DMG", "GBC", "GBA", "NES", "Sky"];
 
-/// One set of UI colors, as 0xRRGGBB (see res/ui/theme.slint for what each is used for).
+/// One set of UI colors, as 0xRRGGBB (see `shell::Theme` for what each is used for).
 struct ThemeColors {
     bg: u32,
     surface: u32,
@@ -277,7 +303,7 @@ const fn console_theme(
 
 /// (light, dark) colors of each theme in `THEME_NAMES`.
 const THEMES: &[(ThemeColors, ThemeColors)] = &[
-    // Game Bub: the original UI colors. `fg` 0 = the std-widgets text color (see apply_theme).
+    // Game Bub: the original UI colors. `fg` 0 = the original text color (see theme_colors).
     (
         ThemeColors {
             bg: 0xE8E8E8, surface: 0xFFFFFF, surface_alt: 0xEEEEEE, fg: 0, text: 0x000000,
@@ -400,34 +426,37 @@ fn glow_peak(face: u32) -> u32 {
     channels.iter().fold(0, |rgb, &c| (rgb << 8) | ((c * peak + max / 2) / max).min(255))
 }
 
-/// Set the UI colors (see res/ui/theme.slint).
-fn apply_theme(root: &MainWindow, theme: i32, dark: bool) {
-    use super::slint::Theme;
+/// The UI's colors for a theme of `THEMES`, light or dark.
+fn theme_colors(theme: i32, dark: bool) -> Theme {
     let (light_colors, dark_colors) = THEMES.get(theme as usize).unwrap_or(&THEMES[0]);
     let colors = if dark { dark_colors } else { light_colors };
-    let c = |rgb: u32| slint::Color::from_rgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
-    let t = root.global::<Theme>();
-    t.set_bg(c(colors.bg));
-    t.set_surface(c(colors.surface));
-    t.set_surface_alt(c(colors.surface_alt));
-    // fg 0: keep the std-widgets text color (set by set_color_scheme below).
-    if colors.fg != 0 {
-        t.set_fg(c(colors.fg).into());
-        let status_fg = if colors.status_fg != 0 { colors.status_fg } else { colors.fg };
-        t.set_status_fg(c(status_fg).into());
+    let c = |rgb: u32| [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
+    let opaque = |rgb: u32| [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 0xFF];
+    // fg 0: the text color of the original UI, almost opaque black or white.
+    let (fg, status_fg) = if colors.fg == 0 {
+        let fg = if dark { Theme::FG_DARK } else { Theme::FG_LIGHT };
+        (fg, fg)
+    } else {
+        (opaque(colors.fg), opaque(if colors.status_fg != 0 { colors.status_fg } else { colors.fg }))
+    };
+    Theme {
+        bg: c(colors.bg),
+        surface: c(colors.surface),
+        surface_alt: c(colors.surface_alt),
+        fg,
+        text: c(colors.text),
+        text_dim: c(colors.text_dim),
+        text_secondary: c(colors.text_secondary),
+        border: c(colors.border),
+        border_dim: c(colors.border_dim),
+        highlight: c(colors.highlight),
+        status_fg,
+        status_bg: c(colors.status_bg),
+        icon: c(colors.icon),
+        logo_face: c(colors.logo_face),
+        logo_shadow: c(colors.logo_shadow),
+        level: c(colors.level),
+        icon_dim: c(colors.icon_dim),
+        track: c(colors.track),
     }
-    t.set_text(c(colors.text));
-    t.set_text_dim(c(colors.text_dim));
-    t.set_text_secondary(c(colors.text_secondary));
-    t.set_border(c(colors.border));
-    t.set_border_dim(c(colors.border_dim));
-    t.set_highlight(c(colors.highlight));
-    t.set_status_bg(c(colors.status_bg));
-    t.set_icon(c(colors.icon));
-    t.set_logo_face(c(colors.logo_face));
-    t.set_logo_shadow(c(colors.logo_shadow));
-    t.set_level(c(colors.level));
-    t.set_icon_dim(c(colors.icon_dim));
-    t.set_track(c(colors.track));
-    root.invoke_set_color_scheme(dark, colors.fg == 0);
 }

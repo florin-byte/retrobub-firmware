@@ -537,17 +537,100 @@ pub fn status() -> Status {
 /// Snapshot the internal, byte-addressable heap without allocating a message buffer.
 pub(crate) fn log_memory_now(point: &str) {
     let caps = sys::MALLOC_CAP_INTERNAL | sys::MALLOC_CAP_8BIT;
-    log::info!(
-        "mem: {} free={} min={} largest={}",
-        point,
-        unsafe { sys::heap_caps_get_free_size(caps) },
-        unsafe { sys::heap_caps_get_minimum_free_size(caps) },
-        unsafe { sys::heap_caps_get_largest_free_block(caps) },
-    );
+    // Read everything first: writing the lines below must not change what they report.
+    let free = unsafe { sys::heap_caps_get_free_size(caps) };
+    let min = unsafe { sys::heap_caps_get_minimum_free_size(caps) };
+    let largest = unsafe { sys::heap_caps_get_largest_free_block(caps) };
     // Lowest free stack the UI task (`main`) has had since boot, read from here so `main` does no work.
     let main = unsafe { sys::xTaskGetHandle(c"main".as_ptr()) };
+    let stack = if main.is_null() { 0 } else { unsafe { sys::uxTaskGetStackHighWaterMark(main) } };
+    // GB-312: the regions behind those sums, and at a few points the map of the largest one. Only for
+    // the file on the card: the walk holds the heap lock.
+    let detail = memory_file_enabled().then(|| {
+        if matches!(
+            point,
+            "boot-before-radio" | "boot" | "cores-enter" | "core-start" | "core-exit" | "game-before-radio"
+                | "chd-before-core" | "chd-work" | "chd-no-memory"
+        ) {
+            crate::heap_map::regions_with_map()
+        } else {
+            (crate::heap_map::regions(), None)
+        }
+    });
+    log::info!("mem: {} free={} min={} largest={}", point, free, min, largest);
     if !main.is_null() {
-        log::info!("stack: main free={} at {}", unsafe { sys::uxTaskGetStackHighWaterMark(main) }, point);
+        log::info!("stack: main free={} at {}", stack, point);
+    }
+    if let Some((regions, map)) = detail {
+        append_memory_file(point, free, min, largest, stack as usize, &regions, map.as_ref());
+    }
+}
+
+const MEMORY_FILE: &str = "/sdcard/retrobub-memory.txt";
+const MEMORY_FILE_LIMIT: u64 = 256 * 1024;
+
+fn memory_file_enabled() -> bool {
+    std::fs::metadata(MEMORY_FILE).is_ok_and(|meta| meta.len() < MEMORY_FILE_LIMIT)
+}
+
+/// Lets the `core::fmt` writers of `heap_map` write straight to the file, without a buffer.
+struct FileFmt<'a>(&'a mut std::fs::File);
+
+impl core::fmt::Write for FileFmt<'_> {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        use std::io::Write;
+        self.0.write_all(text.as_bytes()).map_err(|_| core::fmt::Error)
+    }
+}
+
+/// GB-309: the same numbers on the SD card, for a console that is not on a serial cable. Only if the file
+/// `retrobub-memory.txt` is already in the root of the card (an empty file turns this on), and only while it is
+/// under 256 KB. One line per point: milliseconds since boot, the point, free bytes, the lowest free since boot,
+/// the largest free block, the UI task's lowest free stack. Nothing is written while the card is not mounted.
+///
+/// GB-312: then one line per heap region ("<point>.r<n>": start, size, free bytes, largest free block, free
+/// and used blocks, free blocks under 256 B / 1 KB / 4 KB / 16 KB / above), and at a few points the map of the
+/// largest region ("<point>.map": for every free block of 2 KB or more, "u<used blocks>:<their bytes>+<bytes
+/// of smaller free blocks> f<size>@<offset>" in address order; "<point>.used": its used blocks of 2 KB or more, "<size>@<offset>").
+fn append_memory_file(
+    point: &str,
+    free: usize,
+    min: usize,
+    largest: usize,
+    stack: usize,
+    regions: &crate::heap_map::Regions,
+    map: Option<&crate::heap_map::Map>,
+) {
+    use std::io::Write;
+    let Ok(meta) = std::fs::metadata(MEMORY_FILE) else { return };
+    if meta.len() >= MEMORY_FILE_LIMIT {
+        return;
+    }
+    let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(MEMORY_FILE) else { return };
+    if meta.len() == 0 {
+        let _ = writeln!(
+            file,
+            "# Retro Bub memory log. FW {} HW {}. Columns: ms since boot, point, free, min, largest, stack(main)",
+            env!("CARGO_PKG_VERSION"),
+            crate::hwinfo::get_hardware_version()
+        );
+    }
+    // GB-314: the start-up steps noted before the card was mounted.
+    let _ = crate::heap_map::write_stages(&mut FileFmt(&mut file));
+    let ms = unsafe { sys::esp_timer_get_time() } / 1000;
+    let _ = writeln!(file, "{} {} free={} min={} largest={} stack={}", ms, point, free, min, largest, stack);
+    for (index, region) in regions.list.iter().enumerate() {
+        let _ = write!(file, "{} {}.r{} ", ms, point, index);
+        let _ = region.write_long(&mut FileFmt(&mut file));
+        let _ = writeln!(file);
+    }
+    if let Some(map) = map {
+        let _ = write!(file, "{} {}.map start={:#x} ", ms, point, map.start());
+        let _ = map.write(&mut FileFmt(&mut file));
+        let _ = writeln!(file);
+        let _ = write!(file, "{} {}.used ", ms, point);
+        let _ = map.write_big_used(&mut FileFmt(&mut file));
+        let _ = writeln!(file);
     }
 }
 

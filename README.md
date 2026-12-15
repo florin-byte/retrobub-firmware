@@ -1,10 +1,58 @@
 # Retro Bub firmware for the Game Bub
 
 This is my firmware for the [Game Bub](https://github.com/elipsitz/gamebub). It includes Eli's changes up to firmware
-1.0.3 with the things I added and fixed. The repo also has the FPGA framework and the built-in cores (boot, Game Boy / Game Boy
+1.1.0 with the things I added and fixed. The repo also has the FPGA framework and the built-in cores (boot, Game Boy / Game Boy
 Color and Game Boy Advance) with my fixes, so you can build all of it. It is not the official Game Bub firmware.
 
 The ready-to-flash files are in the [releases](../../releases).
+
+## Update v0.7.0 (15 Dec 2026)
+
+The biggest change is under the hood: the menus are no longer drawn by Slint. The firmware draws them itself, one
+screen line at a time, and they look as before. The application is more than a third smaller (1.9 MB instead
+of 3.0 MB) and Slint's renderer no longer takes memory while a menu is drawn. About now reports 1.1.0.
+
+**The Easy menu** (Settings, Menu: Classic / Easy; Classic is the default and is the menu you know).
+- **Games**: every game on the card in one list, whatever console it is for, with its box art; A starts it. L and R
+  jump to the next letter, X marks a favorite, Y shows only the favorites, and the games played last come first.
+  Select opens a search: pick letters from a grid and the list narrows as you go.
+- **Consoles**: the cores as a row of consoles, each with its picture, the year it came out and how many games you
+  have for it. A opens the Games list with only that console's games.
+- The Games list is not made by the console. A script on your computer writes an index to the card,
+  `scripts/rev2/make_games_index.py` (Python 3 with Pillow): `make_games_index.py /path/to/card`, with
+  `--thumbs-dir covers --download` for the box art, which it takes from the libretro thumbnails. Run it again when
+  you add games. Without an index the Easy menu still has the consoles and their file lists.
+  [docs/rev2/GAMES_INDEX.md](docs/rev2/GAMES_INDEX.md) has the details.
+
+**CHD disc images** for cores with a CD drive, next to `.cue` / `.bin` and `.iso`: version 5 CHDs made by
+`chdman createcd` with its default codecs (`cdlz`, `cdzl`, `cdfl`); not Zstandard, not a CHD with a parent. The
+[Sega Saturn core](https://github.com/florin-byte/gamebub-saturn) lists `.chd` from its v0.5.1 on. The console has
+no spare memory for this, so a CHD is decoded in 40 KB of work space taken when the disc is opened and given back
+when the core exits; [docs/rev2/CHD.md](docs/rev2/CHD.md).
+
+**From Eli's firmware 1.1.0**: the buttons of a docked controller reach the older cores too, the console shuts down
+cleanly when the battery is critical, the charging indicator follows the charger at once, a file choice can be
+cancelled.
+
+**Fixes.**
+- The crashes on rev4 when browsing a folder or a few seconds into a GBA game
+  ([#1](../../issues/1)) came from running out of memory while drawing text. buggerman confirmed that a test build
+  with the first memory savings no longer crashed on his rev4; this release has those and the new menus.
+- Crashes that came at random after the Easy menu was added: on this processor a certain kind of local variable
+  makes the compiler break the stack of the calling function. The code that did it is gone and every build is now
+  checked for it ([docs/rev2/STACK_CHECK.md](docs/rev2/STACK_CHECK.md)).
+- A button pressed while the console was busy is dropped instead of being acted on late.
+
+If the console does crash, it now leaves a report in `crash-log.txt` on the card; attach it if you open an issue.
+
+The built-in cores (boot, Game Boy / Game Boy Color, Game Boy Advance) and the Dual Core Link files are still the
+ones from v0.5.0, not rebuilt.
+
+I use the rev2 build on my console every day: both menus, games on all my cores, the Saturn from CHD. The rev4 file
+is built from the same source and I have not run it, I have no rev4.
+
+The console pictures are from [KyleBing/retro-game-console-icons](https://github.com/KyleBing/retro-game-console-icons)
+(CC BY 4.0).
 
 ## Update v0.6.0 (25 Nov 2026)
 

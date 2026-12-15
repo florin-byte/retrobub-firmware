@@ -19,8 +19,12 @@ pub use files_on_demand::OnDemandFile;
 pub use handler::{CoreHandler, FileRequest};
 use handler::CoreHandlerImpl;
 pub use info::*;
+pub use runtime_info::*;
 use settings::CoreSettings;
 
+mod chd;
+mod chd_codec;
+mod chd_work;
 mod cheats;
 mod command;
 mod disc;
@@ -34,6 +38,7 @@ mod handler;
 pub mod info;
 mod on_demand;
 mod rtc;
+pub mod runtime_info;
 pub mod settings;
 
 static CORE_MANAGER: LazyLock<Mutex<CoreManager>> =
@@ -55,8 +60,8 @@ pub const CORE_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 pub struct CoreManager {
     stage: Stage,
-    listed_cores: bool,
     core_info: Option<info::CoreInfo>,
+    runtime_info: Option<CoreRuntimeInfo>,
     core_handler: CoreHandlerImpl,
     core_settings: Option<CoreSettings>,
     selected_files: Vec<Option<PathBuf>>,
@@ -64,6 +69,8 @@ pub struct CoreManager {
     open_on_demand_file: Option<OnDemandFile>,
     open_disc: Option<(u16, disc::DiscImage)>,
     run_cartridge: bool,
+    /// GB-348: the game chosen on the Games screen, while its core is being started.
+    preset_game: Option<PathBuf>,
     /// The game's cheats (core.json `cheats` and a `.cht` next to the ROM).
     cheats: Option<cheats::GameCheats>,
 }
@@ -84,7 +91,7 @@ impl CoreManager {
     fn new() -> Self {
         CoreManager {
             core_info: None,
-            listed_cores: false,
+            runtime_info: None,
             stage: Stage::Idle,
             core_handler: CoreHandlerImpl::None,
             cheats: None,
@@ -93,6 +100,7 @@ impl CoreManager {
             open_on_demand_file: None,
             open_disc: None,
             run_cartridge: false,
+            preset_game: None,
         }
     }
 
@@ -104,13 +112,16 @@ impl CoreManager {
     pub fn list_cores(&mut self) {
         // The Cores screen requests its list on entry; keep instrumentation out of UI code.
         crate::link::log_memory("cores-enter");
-        if self.listed_cores {
-            // Already sent the list to the UI, ignore duplicate request.
-            return;
-        }
-
         let list = info::list_cores();
         ui::send(ui::Message::CoreList(list));
+    }
+
+    /// GB-348: start a core with its game already chosen: no file is asked for. A file other than
+    /// the game that the user would choose is the one used last, if it is still there.
+    pub fn run_game(&mut self, id: &str, game: PathBuf) {
+        self.preset_game = Some(game);
+        self.run_core(id, false);
+        self.preset_game = None;
     }
 
     /// Start the process of running a specific core (by ID).
@@ -118,8 +129,12 @@ impl CoreManager {
         // A link game is asked for anew with every game chosen (GB-162).
         crate::link::request_link_game(false);
         log::info!("Run core={id} cart={run_cartridge}");
-        assert!(self.core_info.is_none());
-        assert!(self.stage == Stage::Idle);
+        // GB-363: A pressed twice asks twice, and the second arrives while the first is being
+        // carried out. It was an assert, and so a restart of the console.
+        if self.core_info.is_some() || self.stage != Stage::Idle {
+            log::warn!("Run core={id}: a core is starting or running already, not started again");
+            return;
+        }
         let core = match info::get_core(id) {
             Ok(core) => {
                 self.core_info = Some(core);
@@ -232,10 +247,11 @@ impl CoreManager {
         }
     }
 
-    pub fn exit_core(&mut self, released: Option<std::sync::mpsc::Sender<()>>) {
+    pub fn exit_core(&mut self, released: Option<crate::util::signal::Signal>) {
         if self.stage == Stage::Running {
             let _ = self.run_core_command(&[command::CORE_HALT], &mut [], NOTIFY_TIMEOUT);
             self.log_core_diag("exit");
+            crate::link::log_memory_now("core-exit");
 
             if let Err(e) = self.persist_files() {
                 log::error!("Error saving: {}", e);
@@ -249,7 +265,7 @@ impl CoreManager {
         self.reset_state();
         if let Some(released) = released {
             // The receiver may have given up waiting.
-            let _ = released.send(());
+            released.set();
         }
 
         // Power off the DAC
@@ -271,17 +287,22 @@ impl CoreManager {
     }
 
     /// Sends the Cheats page to the UI.
-    pub fn ui_load_cheats(&self) {
-        if let Some(cheats) = self.cheats.as_ref() {
-            crate::ui::send(crate::ui::Message::CheatsPage(cheats.page()));
+    pub fn ui_load_cheats(&mut self) {
+        if let Some(cheats) = self.cheats.as_mut() {
+            crate::ui::send(crate::ui::Message::CheatsPage(cheats.open_page()));
         }
+    }
+
+    /// Where the cheats' codes go: registers of the core.
+    fn cheat_write(address: u32, value: u32) {
+        let _ = Device::lock().fpga.write_u32(address, value);
     }
 
     /// A cell of the Cheats page was pressed: the page again, and a notification when it was refused.
     pub fn cheat_activate(&mut self, id: u16) {
         let Some(cheats) = self.cheats.as_mut() else { return };
-        let result = cheats.activate(id);
-        crate::ui::send(crate::ui::Message::CheatsPage(cheats.page()));
+        let result = cheats.activate(id, &mut Self::cheat_write);
+        crate::ui::send(crate::ui::Message::CheatsOn(cheats.on_flags()));
         if let Err(text) = result {
             crate::ui::send(crate::ui::Message::Notification(crate::ui::Notification::new_short(text)));
         }
@@ -289,14 +310,20 @@ impl CoreManager {
 
     pub fn cheats_all_off(&mut self) {
         let Some(cheats) = self.cheats.as_mut() else { return };
-        cheats.all_off();
-        crate::ui::send(crate::ui::Message::CheatsPage(cheats.page()));
+        cheats.all_off(&mut Self::cheat_write);
+        crate::ui::send(crate::ui::Message::CheatsOn(cheats.on_flags()));
     }
 
     /// The game is darkened under the Cheats page (framework v2 video filter, bit 0).
     pub fn cheats_page_open(&mut self, open: bool) {
         if self.stage == Stage::Running {
             let _ = Device::lock().fpga.write_u32(fpga::REG_CTRL_VIDEO_FILTER, open as u32);
+        }
+        if !open {
+            // GB-321: the page's cheats are only kept while it is open.
+            if let Some(cheats) = self.cheats.as_mut() {
+                cheats.release_menu();
+            }
         }
     }
 
@@ -307,14 +334,17 @@ impl CoreManager {
             crate::ui::send(crate::ui::Message::CheatsAvailable(false));
         }
         self.core_info = None;
+        self.runtime_info = None;
         self.core_handler = CoreHandlerImpl::None;
         self.core_settings = None;
         self.stage = Stage::Idle;
+        self.run_cartridge = false;
         self.selected_files.clear();
         self.open_on_demand_file = None;
         self.open_disc = None;
+        chd_work::release();
 
-        InputManager::lock().clear_core_input_caps();
+        InputManager::lock().clear_core_runtime_info();
 
         let _ = Device::lock()
             .fpga
@@ -387,22 +417,29 @@ impl CoreManager {
     }
 
     fn finish_loading_inner(&mut self) -> Result<(), CoreError> {
+        self.open_chd_disc_early();
         self.load_bitstream();
         // The core's overlay has 2 bits per pixel: the in-game menu gets its outline from the firmware
         // (GB-181); the Redraw below repaints the whole screen with it.
         ui::outline::set_enabled(true);
+        crate::link::log_memory_now("core-start");
 
         // Wait for the core to be ready for setup.
         self.poll_core_status(command::STATUS_SETUP, SETUP_TIMEOUT)?;
-        ui::send(ui::Message::EnterGame { wireless_link: matches!(&self.core_handler, CoreHandlerImpl::Gameboy(_) | CoreHandlerImpl::Gba(_)) });
+        ui::send(ui::Message::CoreLoading { wireless_link: matches!(&self.core_handler, CoreHandlerImpl::Gameboy(_) | CoreHandlerImpl::Gba(_)) });
         ui::send(ui::Message::Redraw);
 
-        // Read core runtime metadata
-        let caps = Device::lock()
-            .fpga
-            .read_u32(fpga::REG_INFO_INPUT_CAPS)
-            .unwrap();
-        InputManager::lock().set_core_input_caps(caps);
+        // Read core runtime metadata and capabilities.
+        let runtime_info = CoreRuntimeInfo::read();
+        log::info!(
+            "Core runtime info: fw={:08X}, clk={}Hz, video={}x{}",
+            runtime_info.framework_version,
+            runtime_info.sysclk_hz,
+            runtime_info.video_width,
+            runtime_info.video_height,
+        );
+        self.runtime_info = Some(runtime_info);
+        InputManager::lock().set_core_runtime_info(&runtime_info);
 
         let cart_power = match self.core_info.as_ref().unwrap().uses_cartridge {
             CoreCartridgeMode::No => false,
@@ -444,9 +481,12 @@ impl CoreManager {
             (Some(config), Some(rom)) if !rom.as_os_str().is_empty() => cheats::GameCheats::load(&rom, config),
             _ => None,
         };
-        if let Some(cheats) = self.cheats.as_ref() {
-            cheats.send();
+        if let Some(cheats) = self.cheats.as_mut() {
+            cheats.send(&mut Self::cheat_write);
+            cheats.release_menu();
         }
+        // GB-320: what a game with cheats keeps of them while it runs.
+        crate::link::log_memory_now("cheats-loaded");
         crate::ui::send(crate::ui::Message::CheatsAvailable(self.cheats.is_some()));
 
         if let Some(core_handler) = self.core_handler.get_mut() {

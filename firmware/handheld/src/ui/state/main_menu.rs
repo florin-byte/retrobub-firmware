@@ -1,25 +1,27 @@
 use std::cell::RefCell;
 
-use super::super::slint::Backend;
-use slint::ComponentHandle;
-
-use crate::{device::Device, worker};
+use crate::ui::main_menu_screen::Action;
+use crate::ui::shell::ScreenId;
+use crate::worker;
 
 use super::UiState;
 
-impl UiState {
-    /// Set up the "Main Menu" screen.
-    pub(super) fn setup_main_menu(
-        &mut self,
-        state: &'static RefCell<UiState>,
-        _device: &mut Device,
-    ) {
-        let root = self.root.unwrap();
-        let backend = root.global::<Backend>();
-
-        backend.on_main_menu_run_cartridge(move || {
+/// GB-343: what the main menu (`main_menu_screen.rs`) asks for after a button.
+pub(crate) fn carry_out(state: &'static RefCell<UiState>, action: Option<Action>) {
+    match action {
+        None => {}
+        Some(Action::RunCartridge) => {
             state.borrow_mut().game_cartridge = true;
+            state.borrow_mut().game_from_games = false;
             worker::send(worker::Message::RunCartridge)
-        });
+        }
+        Some(Action::Games) => {
+            // All games (GB-390: not those of the console looked at last).
+            crate::ui::games_screen::with(|s| s.set_console(None));
+            super::set_screen(ScreenId::Games)
+        }
+        Some(Action::Cores) => super::set_screen(ScreenId::Cores),
+        Some(Action::Settings) => super::set_screen(ScreenId::Settings),
+        Some(Action::Tools) => super::set_screen(ScreenId::Tools),
     }
 }

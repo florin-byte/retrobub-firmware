@@ -1,0 +1,468 @@
+//! GB-328: the Tools screen (the list of tools and the page of each), held and drawn by the
+//! firmware, as the Cores and Settings screens. What a tool does (the USB drive, the cartridge
+//! reader, reading the battery) stays in `state/tools.rs`.
+
+use core::cell::RefCell;
+use core::fmt::Write;
+
+use super::draw::{Rect, Span, StackStr, FONT12, FONT12B};
+use super::game_screen::Key;
+use super::list::List;
+use super::widgets::{self, Colors, Dirty, BTN_A, BTN_B, BTN_HOME, GAP, HINT, LINE, STATUS};
+
+const ROW: i32 = 20;
+const TOOLS: [&str; 3] = ["Mount SD Card over USB", "FlashGBX Cartridge Backup / Restore", "Debug battery info"];
+/// The battery is read this often while its page is shown.
+pub const BATTERY_MS: u32 = 500;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    List,
+    Usb,
+    Cart,
+    Battery,
+}
+
+/// What the firmware has to do after a button.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Action {
+    MainMenu,
+    /// Show the card to the computer as a USB drive.
+    StartUsb,
+    /// Stop the USB drive and start the console again.
+    EndUsb,
+    StartCart,
+    EndCart,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Battery {
+    pub charging: bool,
+    pub vbus_good: bool,
+    pub voltage: f32,
+    pub level: f32,
+    pub current: f32,
+}
+
+pub struct ToolsScreen {
+    active: bool,
+    screen: Rect,
+    page: Page,
+    list: List,
+    /// A card is in the console.
+    mounted: bool,
+    battery: Battery,
+    /// Since the battery was last read.
+    battery_ms: u32,
+    dirty: Dirty,
+}
+
+impl ToolsScreen {
+    pub const fn new() -> Self {
+        ToolsScreen {
+            active: false,
+            screen: Rect::new(0, 0, 0, 0),
+            page: Page::List,
+            list: List::new(true),
+            mounted: false,
+            battery: Battery { charging: false, vbus_good: false, voltage: 0.0, level: 0.0, current: 0.0 },
+            battery_ms: 0,
+            dirty: Dirty::new(),
+        }
+    }
+
+    /// The Tools screen is the one shown, or not any more. Shown anew, it opens on its list.
+    pub fn set_active(&mut self, active: bool, screen: Rect) {
+        if active == self.active && (!active || screen == self.screen) {
+            return;
+        }
+        let entered = active && !self.active;
+        self.active = active;
+        self.screen = screen;
+        if !active {
+            self.dirty.take();
+            return;
+        }
+        if entered {
+            self.open_list();
+        } else {
+            self.list.resize(ROW, self.view().h);
+        }
+        self.mark_all();
+    }
+
+    pub fn active(&self) -> bool {
+        self.active
+    }
+
+    pub fn page(&self) -> Page {
+        self.page
+    }
+
+    pub fn set_mounted(&mut self, mounted: bool) {
+        if self.mounted != mounted {
+            self.mounted = mounted;
+            if self.page == Page::Usb {
+                self.mark_all();
+            }
+        }
+    }
+
+    /// The battery's page is shown and `elapsed_ms` have passed: true when it is time to read the
+    /// battery again (`set_battery`).
+    pub fn battery_due(&mut self, elapsed_ms: u32) -> bool {
+        if !self.active || self.page != Page::Battery {
+            return false;
+        }
+        self.battery_ms = self.battery_ms.saturating_add(elapsed_ms);
+        if self.battery_ms < BATTERY_MS {
+            return false;
+        }
+        self.battery_ms = 0;
+        true
+    }
+
+    pub fn set_battery(&mut self, battery: Battery) {
+        // NaN (a value that could not be read) is never equal to itself: compare what is shown.
+        let same = |a: f32, b: f32| a == b || (a.is_nan() && b.is_nan());
+        let unchanged = self.battery.charging == battery.charging
+            && self.battery.vbus_good == battery.vbus_good
+            && same(self.battery.voltage, battery.voltage)
+            && same(self.battery.level, battery.level)
+            && same(self.battery.current, battery.current);
+        self.battery = battery;
+        if !unchanged && self.page == Page::Battery {
+            let area = widgets::area(self.screen);
+            let top = self.values_top();
+            self.mark(top.max(area.y), (top + 5 * LINE).min(area.bottom()));
+        }
+    }
+
+    /// A button was pressed (`repeat`: it is held) or released.
+    pub fn button(&mut self, key: Key, pressed: bool, repeat: bool) -> Option<Action> {
+        if !self.active {
+            return None;
+        }
+        match self.page {
+            Page::List if pressed => {
+                let visible = self.view().h;
+                let before = self.list;
+                match key {
+                    Key::Up => self.list.up(ROW, visible),
+                    Key::Down => self.list.down(ROW, visible),
+                    Key::A if !repeat => return self.open(self.list.current()?),
+                    Key::B => return Some(Action::MainMenu),
+                    _ => {}
+                }
+                if before != self.list {
+                    let container = self.container();
+                    self.mark(container.y, container.bottom());
+                }
+                None
+            }
+            // Leaving these two starts the console again: only Home, on its release.
+            Page::Usb if !pressed && key == Key::Home => Some(Action::EndUsb),
+            Page::Cart if !pressed && key == Key::Home => Some(Action::EndCart),
+            Page::Battery if !pressed && key == Key::B => {
+                self.open_list();
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn open(&mut self, tool: usize) -> Option<Action> {
+        let (page, action) = match tool {
+            // Without a card there is nothing to show to the computer.
+            0 => (Page::Usb, self.mounted.then_some(Action::StartUsb)),
+            1 => (Page::Cart, Some(Action::StartCart)),
+            _ => (Page::Battery, None),
+        };
+        self.page = page;
+        // The battery's page starts empty; its values come with the first reading.
+        self.battery = Battery::default();
+        self.battery_ms = 0;
+        self.mark_all();
+        action
+    }
+
+    fn open_list(&mut self) {
+        self.page = Page::List;
+        self.list.reset(TOOLS.len(), Some(0), ROW, self.view().h);
+        self.mark_all();
+    }
+
+    fn mark(&mut self, top: i32, bottom: i32) {
+        if self.active {
+            self.dirty.mark(top, bottom);
+        }
+    }
+
+    fn mark_all(&mut self) {
+        self.mark(0, self.screen.h);
+    }
+
+    /// The lines to have drawn again, end exclusive.
+    pub fn take_dirty(&mut self) -> Option<(i32, i32)> {
+        self.dirty.take().filter(|_| self.active)
+    }
+
+    fn container(&self) -> Rect {
+        let area = widgets::area(self.screen);
+        Rect::new(area.x, area.y, area.w, area.h - GAP - HINT)
+    }
+
+    fn view(&self) -> Rect {
+        let c = self.container();
+        Rect::new(c.x + 2, c.y + 2, c.w - 8, c.h - 4)
+    }
+
+    /// The top of the battery's five lines: in the middle of the screen.
+    fn values_top(&self) -> i32 {
+        let area = widgets::area(self.screen);
+        middle(area.y, area.h, 5 * LINE)
+    }
+
+    /// Columns `x ..` of screen line `y`, as the screen has them.
+    pub fn paint<P: Copy>(&self, y: i32, x: i32, px: &mut [P], c: &Colors<P>) {
+        px.fill(c.bg);
+        if !self.active || y < STATUS {
+            return;
+        }
+        let span = &mut Span { y, x, px };
+        let area = widgets::area(self.screen);
+        match self.page {
+            Page::List => {
+                let view = self.view();
+                widgets::list_frame(span, c, self.container(), view, &self.list, ROW);
+                if view.has_line(y) {
+                    let index = ((y - view.y + self.list.scroll()) / ROW) as usize;
+                    if let Some(name) = TOOLS.get(index) {
+                        let top = view.y - self.list.scroll() + index as i32 * ROW;
+                        let fg = if self.list.current() == Some(index) { c.fg_highlight } else { c.fg };
+                        span.text_fit(&FONT12, view.x + 2, view.w - 4, top + 2, name, fg, view);
+                    }
+                }
+                widgets::hints(span, c, self.screen, &[(&BTN_B, "Back"), (&BTN_A, "Select")]);
+            }
+            Page::Usb => {
+                let text = if self.mounted { "Now exposing the SD card as USB drive" } else { "Error: no SD card mounted" };
+                self.draw_text(span, c, &[text]);
+                self.draw_hint(span, c, &BTN_HOME, "Exit");
+            }
+            Page::Cart => {
+                self.draw_text(
+                    span,
+                    c,
+                    &[
+                        "Cartridge Backup and Restore Mode",
+                        "",
+                        "Connect Game Bub to a computer running FlashGBX",
+                        "See the User Guide for more information",
+                    ],
+                );
+                self.draw_hint(span, c, &BTN_HOME, "Exit");
+            }
+            Page::Battery => {
+                span.text_middle(&FONT12B, area.x, area.w, area.y + 8, "Battery Info", c.fg, self.screen);
+                // Two columns of 45 % of the width, 8 px apart, in the middle: names end where the
+                // values begin.
+                let column = area.w as f32 * 0.45;
+                let left = area.x as f32 + (area.w as f32 - 2.0 * column - 8.0) / 2.0;
+                let names_end = (left + column + 0.5).floor() as i32;
+                let values = (left + column + 8.0 + 0.5).floor() as i32;
+                let top = self.values_top();
+                let line = (y - top).div_euclid(LINE);
+                let b = &self.battery;
+                let mut value = StackStr::<24>::new();
+                let name = match line {
+                    0 => {
+                        let _ = value.write_str(if b.charging { "yes" } else { "no" });
+                        "Charging:"
+                    }
+                    1 => {
+                        let _ = value.write_str(if b.vbus_good { "yes" } else { "no" });
+                        "VBUS Good:"
+                    }
+                    2 => {
+                        let _ = write!(value, "{:.2} V", b.voltage);
+                        "Voltage:"
+                    }
+                    3 => {
+                        let _ = write!(value, "{:.2}%", b.level);
+                        "Level:"
+                    }
+                    4 => {
+                        let _ = write!(value, "{:.3} A", b.current);
+                        "Current:"
+                    }
+                    _ => "",
+                };
+                if !name.is_empty() {
+                    let at = top + line * LINE;
+                    span.text(&FONT12, names_end - FONT12.text_width(name), at, name, c.fg, self.screen);
+                    span.text(&FONT12, values, at, value.as_str(), c.fg, self.screen);
+                }
+                self.draw_hint(span, c, &BTN_B, "Back");
+            }
+        }
+    }
+
+    /// Lines of text in the middle of the screen, each in the middle of the widest one. They are
+    /// not wrapped: a line wider than the screen is cut at both ends.
+    fn draw_text<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>, lines: &[&str]) {
+        let area = widgets::area(self.screen);
+        let width = lines.iter().map(|l| FONT12.text_width(l)).max().unwrap_or(0);
+        let x = middle(area.x, area.w, width);
+        let top = middle(area.y, area.h, lines.len() as i32 * LINE);
+        let line = (span.y - top).div_euclid(LINE);
+        if let Some(text) = usize::try_from(line).ok().and_then(|i| lines.get(i)) {
+            span.text_middle(&FONT12, x, width, top + line * LINE, text, c.fg, self.screen);
+        }
+    }
+
+    /// One button hint in the middle, a little above the bottom.
+    fn draw_hint<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>, icon: &[u16; 12], label: &str) {
+        let area = widgets::area(self.screen);
+        let x = middle(area.x, area.w, widgets::hint_width(label));
+        widgets::hint(span, c, x, area.bottom() - HINT - 8, icon, label, self.screen);
+    }
+}
+
+/// Where something `size` long starts to lie in the middle of `room` from `start`.
+fn middle(start: i32, room: i32, size: i32) -> i32 {
+    (start as f32 + (room - size) as f32 / 2.0 + 0.5).floor() as i32
+}
+
+thread_local! {
+    static SCREEN: RefCell<ToolsScreen> = const { RefCell::new(ToolsScreen::new()) };
+}
+
+pub fn with<R>(f: impl FnOnce(&mut ToolsScreen) -> R) -> R {
+    SCREEN.with(|screen| f(&mut screen.borrow_mut()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown(mounted: bool) -> ToolsScreen {
+        let mut s = ToolsScreen::new();
+        s.set_mounted(mounted);
+        s.set_active(true, Rect::new(0, 0, 240, 160));
+        s.take_dirty();
+        s
+    }
+
+    fn press(s: &mut ToolsScreen, keys: &[Key]) -> Option<Action> {
+        let mut last = None;
+        for key in keys {
+            last = s.button(*key, true, false);
+            assert_eq!(s.button(*key, false, false), None);
+        }
+        last
+    }
+
+    #[test]
+    fn the_list_goes_round_and_b_leaves() {
+        let mut s = shown(true);
+        press(&mut s, &[Key::Up]);
+        assert_eq!(s.list.current(), Some(2));
+        press(&mut s, &[Key::Down]);
+        assert_eq!(s.list.current(), Some(0));
+        assert_eq!(s.button(Key::B, true, false), Some(Action::MainMenu));
+        // Home does nothing in the list, and a held A opens nothing.
+        assert_eq!(s.button(Key::Home, false, false), None);
+        assert_eq!(s.button(Key::A, true, true), None);
+        assert_eq!(s.page(), Page::List);
+    }
+
+    #[test]
+    fn the_usb_drive_starts_with_a_card_and_ends_on_home() {
+        let mut s = shown(true);
+        assert_eq!(s.button(Key::A, true, false), Some(Action::StartUsb));
+        assert_eq!(s.page(), Page::Usb);
+        // Nothing but the release of Home leaves the page.
+        assert_eq!(press(&mut s, &[Key::B, Key::A, Key::Up]), None);
+        assert_eq!(s.button(Key::Home, true, false), None);
+        assert_eq!(s.button(Key::Home, false, false), Some(Action::EndUsb));
+
+        let mut s = shown(false);
+        assert_eq!(s.button(Key::A, true, false), None);
+        assert_eq!(s.page(), Page::Usb);
+        assert_eq!(s.button(Key::Home, false, false), Some(Action::EndUsb));
+    }
+
+    #[test]
+    fn the_cartridge_reader_starts_and_ends_on_home() {
+        let mut s = shown(true);
+        press(&mut s, &[Key::Down]);
+        assert_eq!(s.button(Key::A, true, false), Some(Action::StartCart));
+        assert_eq!(press(&mut s, &[Key::B]), None);
+        assert_eq!(s.button(Key::Home, false, false), Some(Action::EndCart));
+    }
+
+    #[test]
+    fn the_battery_is_read_by_the_clock_and_b_goes_back() {
+        let mut s = shown(true);
+        assert!(!s.battery_due(1000));
+        press(&mut s, &[Key::Down, Key::Down]);
+        assert_eq!(s.button(Key::A, true, false), None);
+        assert_eq!(s.page(), Page::Battery);
+        s.take_dirty();
+        assert!(!s.battery_due(499));
+        assert!(s.battery_due(1));
+        assert!(!s.battery_due(100));
+        // The same values again: nothing to draw. Other values: their lines.
+        s.set_battery(Battery::default());
+        assert_eq!(s.take_dirty(), None);
+        s.set_battery(Battery { level: f32::NAN, ..Battery::default() });
+        assert!(s.take_dirty().is_some());
+        s.set_battery(Battery { level: f32::NAN, ..Battery::default() });
+        assert_eq!(s.take_dirty(), None);
+        // B leaves on its release, to the first row of the list.
+        assert_eq!(s.button(Key::B, true, false), None);
+        assert_eq!(s.page(), Page::Battery);
+        assert_eq!(s.button(Key::B, false, false), None);
+        assert_eq!((s.page(), s.list.current()), (Page::List, Some(0)));
+    }
+
+    #[test]
+    fn shown_again_it_opens_on_the_list() {
+        let mut s = shown(true);
+        press(&mut s, &[Key::Down, Key::Down, Key::A]);
+        s.set_active(false, Rect::new(0, 0, 240, 160));
+        assert_eq!(s.button(Key::B, true, false), None);
+        s.set_active(true, Rect::new(0, 0, 240, 160));
+        assert_eq!((s.page(), s.list.current()), (Page::List, Some(0)));
+    }
+
+    #[test]
+    fn every_line_can_be_drawn() {
+        let colors = Colors {
+            bg: 0u8, surface: 1, surface_alt: 2, highlight: 3, border: 4, border_dim: 5, text: 6,
+            text_dim: 7, text_secondary: 8, icon: 9, fg: 10, fg_highlight: 11, fg_surface: 12,
+            logo_face: 13, logo_shadow: 14, fg_rgba: [15, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
+            border_rgb: [23, 0, 0], surface_rgb: [24, 0, 0], track_rgb: [25, 0, 0], level_rgb: [26, 0, 0],
+        };
+        for (w, h) in [(240, 160), (360, 240), (40, 30), (0, 0)] {
+            for tool in 0..3 {
+                let mut s = shown(true);
+                s.set_active(true, Rect::new(0, 0, w, h));
+                for _ in 0..tool {
+                    press(&mut s, &[Key::Down]);
+                }
+                let mut line = vec![0u8; w as usize];
+                for open in [false, true] {
+                    if open {
+                        s.button(Key::A, true, false);
+                        s.set_battery(Battery { voltage: f32::NAN, level: -1.0e30, current: 1.0e30, ..Battery::default() });
+                    }
+                    for y in 0..h {
+                        s.paint(y, 0, &mut line, &colors);
+                    }
+                }
+            }
+        }
+    }
+}

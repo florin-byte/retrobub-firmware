@@ -1,9 +1,34 @@
 //! Worker threads to do background blocking work.
 
 use std::path::PathBuf;
-use std::sync::{mpsc, OnceLock};
+use crate::util::queue as mpsc;
+use std::sync::OnceLock;
 
 use crate::core::CoreManager;
+
+/// GB-354: pauses of the game that were asked for and not yet carried out. The UI waits for them
+/// (briefly) before it draws the menu, so the game stops when Home is released and not after the
+/// menu's first frame.
+static PAUSES_PENDING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Take the focus from the game (pause) or give it back.
+pub fn send_focus(focused: bool) {
+    if !focused {
+        PAUSES_PENDING.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+    send(Message::CoreFocusChanged(focused));
+}
+
+/// Let the worker carry out a pending pause, for at most `limit`.
+pub fn wait_for_pause(limit: std::time::Duration) {
+    let start = std::time::Instant::now();
+    if PAUSES_PENDING.load(std::sync::atomic::Ordering::Acquire) == 0 {
+        return;
+    }
+    while PAUSES_PENDING.load(std::sync::atomic::Ordering::Acquire) != 0 && start.elapsed() < limit {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
 use crate::device::drivers::fpga;
 use crate::device::Device;
 
@@ -41,14 +66,26 @@ pub enum Message {
     IdleTimerExpired,
     /// USB power changed: poll battery and charging state now
     PowerRefresh,
+    /// Battery state is critical: shut down device
+    BatteryCriticalShutdown,
 
     /// Fetch the list of cores
     FetchCoreList,
+    /// GB-355: read the picture the card has for a console (its place in the list, the core's id)
+    ConsolePicture { index: usize, id: String },
     /// Start running a core (ID)
     RunCore(String),
+    /// GB-368: the Games screen's card: open the index, read what the screen misses, close,
+    /// start a game of the index
+    GamesOpen(u32, Option<String>),
+    GamesRead(u32, crate::ui::games_screen::Wanted),
+    GamesClose,
+    GamesRun(u32),
+    /// GB-392: a game of the index is a favorite, or not any more.
+    GamesFavorite(u32, bool),
     /// Exit the current core (or cancel loading). The sender is told when the game's memory
     /// (save buffers, radio) is released, before the boot bitstream loads.
-    ExitCore(Option<mpsc::Sender<()>>),
+    ExitCore(Option<crate::util::signal::Signal>),
     /// Dual Core Link waiting room: play without the saves
     SyncBlankSave,
     /// Reset the current core
@@ -185,14 +222,34 @@ fn dispatch(message: Message) {
                 Device::lock().power_off();
             }
         }
+        Message::BatteryCriticalShutdown => {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            CoreManager::lock().prepare_for_power_off();
+            Device::lock().power_off();
+        }
         Message::FetchCoreList => CoreManager::lock().list_cores(),
+        Message::ConsolePicture { index, id } => ui::cores_picture_read(index, &id),
         Message::RunCore(id) => CoreManager::lock().run_core(&id, false),
+        Message::GamesOpen(turn, console) => ui::games_worker_open(turn, console),
+        Message::GamesRead(turn, wanted) => ui::games_worker_read(turn, wanted),
+        Message::GamesClose => ui::games_worker_close(),
+        Message::GamesFavorite(game, on) => ui::games_worker_favorite(game, on),
+        Message::GamesRun(game) => {
+            if let Some((core, path)) = ui::games_worker_run(game) {
+                CoreManager::lock().run_game(&core, path);
+            }
+        }
         Message::ExitCore(released) => CoreManager::lock().exit_core(released),
         Message::SyncBlankSave => CoreManager::lock().sync_blank_save(),
         Message::ResetCore => CoreManager::lock().reset_core(),
         Message::CoreFileSelected(file) => CoreManager::lock().handle_file_selected(file),
         Message::CoreFileCancelled => CoreManager::lock().cancel_file_select(),
-        Message::CoreFocusChanged(focused) => CoreManager::lock().focus_changed(focused),
+        Message::CoreFocusChanged(focused) => {
+            CoreManager::lock().focus_changed(focused);
+            if !focused {
+                PAUSES_PENDING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            }
+        }
         Message::CoreSettingsLoad => CoreManager::lock().ui_load_settings(),
         Message::CoreSettingChanged { id, value } => CoreManager::lock().setting_changed(id, value),
         Message::CheatsLoad => CoreManager::lock().ui_load_cheats(),

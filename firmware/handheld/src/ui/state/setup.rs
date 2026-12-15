@@ -1,24 +1,14 @@
-use std::cell::RefCell;
-
-use super::super::slint::Backend;
-use slint::ComponentHandle;
-
 use crate::kvs;
+use crate::ui::setup_screen::Action;
+use crate::ui::shell::ScreenId;
 
-use super::UiState;
-
-impl UiState {
-    /// Set up the "Setup" screen.
-    pub(super) fn setup_setup(
-        &mut self,
-        _state: &'static RefCell<UiState>,
-        _device: &mut crate::Device,
-    ) {
-        let root = self.root.unwrap();
-        let backend = root.global::<Backend>();
-
-        backend.on_setup_complete(move || {
+/// GB-344: what the Setup screen (`setup_screen.rs`) asks for after a button.
+pub(crate) fn carry_out(action: Option<Action>) {
+    match action {
+        None => {}
+        Some(Action::Complete) => {
             kvs::keys::SETUP_STAGE.set(&1);
-        });
+            super::set_screen(ScreenId::MainMenu);
+        }
     }
 }

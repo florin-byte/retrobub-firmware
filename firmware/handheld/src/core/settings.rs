@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::{CoreManager, CoreSetting};
 use crate::device::Device;
-use crate::ui::CoreSettingUiItem;
+use crate::ui::{CoreSettingUiItem, CoreSettingUiKind};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CoreSettings {
@@ -45,20 +45,17 @@ impl CoreManager {
                         .unwrap_or(0) as u32,
                 };
 
-                let choices = match &setting.inner {
-                    List { items, .. } => items.iter().map(|x| x.label.clone()).collect(),
-                    _ => Vec::new(),
-                };
                 CoreSettingUiItem {
                     id,
-                    label: setting.label.clone(),
-                    setting_type: match &setting.inner {
-                        Action { .. } => crate::ui::slint::CoreSettingType::Action,
-                        Checkbox { .. } => crate::ui::slint::CoreSettingType::Checkbox,
-                        List { .. } => crate::ui::slint::CoreSettingType::List,
+                    label: setting.label.to_string(),
+                    kind: match &setting.inner {
+                        Action { .. } => CoreSettingUiKind::Action,
+                        Checkbox { .. } => CoreSettingUiKind::Checkbox,
+                        List { items, .. } => {
+                            CoreSettingUiKind::List(items.iter().map(|x| x.label.to_string()).collect())
+                        }
                     },
                     value: ui_value,
-                    choices,
                 }
             })
             .collect::<Vec<_>>();

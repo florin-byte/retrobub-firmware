@@ -67,6 +67,10 @@ pub static DST_RULE: KvsKey<i32> = KvsKey::new_with_default("dst-rule", 0);
 /// UI color theme: index into the themes in `ui::state::apply_theme`.
 pub static UI_THEME: KvsKey<i32> = KvsKey::new_with_default("ui-theme", 0);
 
+/// GB-350: the menus. 0: Classic (the main menu with four buttons, the list of cores); 1: Easy (Games
+/// and Consoles on the main menu, the consoles as pictures).
+pub static MENU_STYLE: KvsKey<i32> = KvsKey::new_with_default("menu-style", 0);
+
 /// Whether times are shown in 24-hour format.
 pub static TIME_24H: KvsKey<bool> = KvsKey::new_with_default("time-24h", false);
 
@@ -120,6 +124,7 @@ pub fn flush_all() {
     DST_RULE.flush();
     TIME_24H.flush();
     UI_THEME.flush();
+    MENU_STYLE.flush();
     DOCK_USE_BUILTIN_SCREEN.flush();
     DEEP_SLEEP.flush();
     DIM_TIMEOUT.flush();

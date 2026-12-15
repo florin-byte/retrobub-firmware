@@ -7,6 +7,10 @@
 //! of which one at a time can be on, stay single cheats. A change rewrites the core's whole code list at once
 //! (core.json `cheats`), so it applies while the game runs; a cheat that only acts at the start of a game needs a
 //! reset. The choices are kept in the file's `cheatN_enable` lines, written back when the game is left.
+//!
+//! GB-321: while the game runs only which cheats are on is kept (`GameCheats::enabled`). The cheats themselves,
+//! their codes and the page's cells (`Menu`) are read from the file when the page opens and dropped when it
+//! closes: they were 20 KB held for the whole game. The page's texts are handed to the UI, not copied.
 
 use std::{
     collections::BTreeMap,
@@ -16,12 +20,13 @@ use std::{
 };
 
 use super::{CheatFormat, CoreCheats};
-use crate::{device::Device, ui::CheatsPage, util::atomic_file};
+use crate::{
+    ui::{CheatsPage, CheatsPageCell},
+    util::atomic_file,
+};
 
 /// Where `cheats.folder` is.
 const DIR_CHEATS: &str = "/sdcard/cheats/";
-/// Cells per row of the Cheats page.
-pub const COLUMNS: usize = 3;
 
 /// A cheat file larger than this is not read (DD3's has 55 cheats in 5 KB).
 const MAX_FILE_BYTES: u64 = 256 * 1024;
@@ -43,7 +48,7 @@ struct Cheat {
 }
 
 enum Entry {
-    /// A checkbox for one cheat (index into `GameCheats::cheats`).
+    /// A checkbox for one cheat (index into `Menu::cheats`).
     Toggle(usize),
     /// A list: "Off", then these cheats.
     Choice { label: String, cheats: Vec<usize> },
@@ -52,100 +57,80 @@ enum Entry {
 /// What a cell of the Cheats page switches.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Item {
-    /// A single cheat (index into `GameCheats::cheats`).
+    /// A single cheat (index into `Menu::cheats`).
     Toggle(usize),
-    /// A choice of a list (index into `GameCheats::entries`, index of the choice).
+    /// A choice of a list (index into `Menu::entries`, index of the choice).
     Choice(usize, usize),
 }
 
-/// A cell of the Cheats page.
+/// A cell of the Cheats page, in the page's order.
 struct Cell {
     item: Item,
     /// The text in the cell: the description, without the section's words.
     text: String,
-    /// The text in the page's bar when the cell is selected.
+    /// The description shown for the selected cell.
     detail: String,
 }
 
-/// A row of the Cheats page: a section header, or up to `COLUMNS` cells (indexes into `GameCheats::cells`).
-enum Row {
-    Header(String),
-    Cells { cells: Vec<usize>, radio: bool },
-}
-
-pub struct GameCheats {
-    path: PathBuf,
-    config: CoreCheats,
+/// What the Cheats page works on: the file's cheats and the page made of them.
+struct Menu {
     cheats: Vec<Cheat>,
     entries: Vec<Entry>,
     cells: Vec<Cell>,
-    rows: Vec<Row>,
-    dirty: bool,
 }
 
-impl GameCheats {
-    /// The game's cheat file: `<rom>.cht` next to the ROM, else `/sdcard/cheats/<folder>/<rom name>.cht`.
-    fn find_file(rom: &Path, config: &CoreCheats) -> Option<PathBuf> {
-        let next_to_rom = rom.with_extension("cht");
-        if next_to_rom.is_file() {
-            return Some(next_to_rom);
-        }
-        let folder = config.folder.as_deref()?;
-        let name = rom.file_stem()?;
-        let path = Path::new(DIR_CHEATS).join(folder).join(name).with_extension("cht");
-        path.is_file().then_some(path)
-    }
-
-    /// Reads the game's cheat file; None without a file or without a cheat this core can use.
-    pub fn load(rom: &Path, config: &CoreCheats) -> Option<GameCheats> {
-        let path = Self::find_file(rom, config)?;
-        let size = std::fs::metadata(&path).ok()?.len();
-        if size > MAX_FILE_BYTES {
-            log::warn!("{} is too large ({} bytes)", path.display(), size);
+impl Menu {
+    /// From the text of a cheat file. `enabled`: which cheats are on, instead of the file's `cheatN_enable`
+    /// lines (None then if the file no longer has that many cheats). None without a cheat this core can use.
+    fn build(text: &str, config: &CoreCheats, enabled: Option<&[bool]>) -> Option<Menu> {
+        let parsed = parse_cht(text);
+        if enabled.is_some_and(|e| e.len() != parsed.len()) {
             return None;
         }
-        let text = std::fs::read_to_string(&path).ok()?;
-        let cheats: Vec<Cheat> = parse_cht(&text)
+        let mut cheats: Vec<Cheat> = parsed
             .into_iter()
-            .map(|(desc, code, enabled)| {
+            .enumerate()
+            .map(|(i, (desc, code, on))| {
                 let codes = split_codes(&code)
                     .map(|part| decode(config.format, part))
                     .collect::<Option<Vec<_>>>()
                     .unwrap_or_default();
-                if codes.is_empty() {
+                if codes.is_empty() && enabled.is_none() {
                     log::info!("Cheat {desc:?}: code {code:?} not supported");
                 }
-                let enabled = enabled && !codes.is_empty();
+                let enabled = enabled.map_or(on, |e| e[i]) && !codes.is_empty();
                 Cheat { desc, codes, enabled }
             })
             .collect();
         let entries = group(&cheats);
-        let (cells, rows) = layout(&cheats, &entries);
-        let mut game = GameCheats { path, config: config.clone(), entries, cheats, cells, rows, dirty: false };
-        if game.entries.is_empty() {
+        if entries.is_empty() {
             return None;
         }
         // At most one cheat on the same addresses can be on: the first one in the file stays.
-        for i in 0..game.cheats.len() {
-            if game.cheats[i].enabled {
-                let same = address_set(&game.cheats[i]);
-                for j in i + 1..game.cheats.len() {
-                    if game.cheats[j].enabled && address_set(&game.cheats[j]) == same {
-                        game.cheats[j].enabled = false;
+        for i in 0..cheats.len() {
+            if cheats[i].enabled {
+                let same = address_set(&cheats[i]);
+                for j in i + 1..cheats.len() {
+                    if cheats[j].enabled && address_set(&cheats[j]) == same {
+                        cheats[j].enabled = false;
                     }
                 }
             }
         }
         // Never more codes than the core takes: drop the cheats past it.
         let mut count = 0;
-        for cheat in game.cheats.iter_mut().filter(|c| c.enabled) {
+        for cheat in cheats.iter_mut().filter(|c| c.enabled) {
             count += cheat.codes.len() as u32;
-            if count > game.config.max_codes {
+            if count > config.max_codes {
                 cheat.enabled = false;
             }
         }
-        log::info!("{}: {} cheats, {} menu entries", game.path.display(), game.cheats.len(), game.entries.len());
-        Some(game)
+        let cells = layout(&cheats, &entries);
+        Some(Menu { cheats, entries, cells })
+    }
+
+    fn enabled(&self) -> Vec<bool> {
+        self.cheats.iter().map(|c| c.enabled).collect()
     }
 
     fn is_on(&self, item: Item) -> bool {
@@ -158,38 +143,30 @@ impl GameCheats {
         }
     }
 
-    /// The Cheats page: its rows (cell ids are indexes into the cells) and each cell's bar text.
-    pub fn page(&self) -> CheatsPage {
-        let rows = self
-            .rows
-            .iter()
-            .map(|row| match row {
-                Row::Header(text) => crate::ui::CheatsPageRow { header: Some(format!("{text}:")), cells: Vec::new() },
-                Row::Cells { cells, radio } => crate::ui::CheatsPageRow {
-                    header: None,
-                    cells: cells
-                        .iter()
-                        .map(|&i| crate::ui::CheatsPageCell {
-                            id: i as u16,
-                            text: self.cells[i].text.clone(),
-                            on: self.is_on(self.cells[i].item),
-                            radio: *radio,
-                        })
-                        .collect(),
-                },
+    /// For each cell: whether it is on.
+    fn on_flags(&self) -> Vec<bool> {
+        self.cells.iter().map(|c| self.is_on(c.item)).collect()
+    }
+
+    /// The page for the UI. It gets the cells' texts themselves: the menu keeps what the cells switch.
+    fn take_page(&mut self) -> CheatsPage {
+        let on = self.on_flags();
+        let cells = self
+            .cells
+            .iter_mut()
+            .zip(on)
+            .map(|(cell, on)| CheatsPageCell {
+                text: std::mem::take(&mut cell.text),
+                detail: std::mem::take(&mut cell.detail),
+                on,
             })
             .collect();
-        CheatsPage {
-            rows,
-            details: self.cells.iter().map(|c| c.detail.clone()).collect(),
-            nav: navigation(&self.rows, self.cells.len()),
-            on_count: self.cells.iter().filter(|c| self.is_on(c.item)).count() as u32,
-        }
+        CheatsPage { cells }
     }
 
     /// The cell `id` of the page was pressed: its cheat on or off (a list's choice: on, the others of the list
     /// off; pressed again: off). Ok with the notification, or Err with the reason it was refused.
-    pub fn activate(&mut self, id: u16) -> Result<String, String> {
+    fn activate(&mut self, id: u16, max_codes: u32) -> Result<String, String> {
         let item = self.cells.get(id as usize).map(|c| c.item).ok_or_else(|| format!("Unknown cheat {id}"))?;
         let on = self.is_on(item);
         match item {
@@ -199,24 +176,15 @@ impl GameCheats {
                     .iter()
                     .position(|e| matches!(e, Entry::Toggle(x) if *x == c))
                     .ok_or_else(|| format!("Unknown cheat {id}"))?;
-                self.changed(entry, !on as u32)
+                self.changed(entry, !on as u32, max_codes)
             }
-            Item::Choice(e, k) => self.changed(e, if on { 0 } else { k as u32 + 1 }),
+            Item::Choice(e, k) => self.changed(e, if on { 0 } else { k as u32 + 1 }, max_codes),
         }
-    }
-
-    /// All the cheats off.
-    pub fn all_off(&mut self) {
-        for cheat in self.cheats.iter_mut() {
-            cheat.enabled = false;
-        }
-        self.dirty = true;
-        self.send();
     }
 
     /// An entry changed (`ui_value` 0 / 1 for a single cheat, the choice + 1 or 0 = off for a list): Ok with the
     /// notification, or Err with the reason it was refused (the cheats stay as they were).
-    fn changed(&mut self, entry: usize, ui_value: u32) -> Result<String, String> {
+    fn changed(&mut self, entry: usize, ui_value: u32, max_codes: u32) -> Result<String, String> {
         let entry = self.entries.get(entry).ok_or_else(|| format!("Unknown cheat entry {entry}"))?;
         let (turned_on, members): (Option<usize>, Vec<usize>) = match entry {
             Entry::Toggle(c) => ((ui_value != 0).then_some(*c), vec![*c]),
@@ -233,18 +201,16 @@ impl GameCheats {
                 return Err(format!("Turn off first: {}", other.1.desc).chars().take(48).collect());
             }
         }
-        let before: Vec<bool> = self.cheats.iter().map(|c| c.enabled).collect();
+        let before = self.enabled();
         for &c in &members {
             self.cheats[c].enabled = Some(c) == turned_on;
         }
-        if self.code_count() > self.config.max_codes {
+        if self.code_count() > max_codes {
             for (cheat, was) in self.cheats.iter_mut().zip(before) {
                 cheat.enabled = was;
             }
-            return Err(format!("Too many cheat codes (max {})", self.config.max_codes));
+            return Err(format!("Too many cheat codes (max {max_codes})"));
         }
-        self.dirty = true;
-        self.send();
         Ok(match turned_on {
             Some(c) => format!("Cheat on: {}", self.cheats[c].desc),
             None => format!("Cheat off: {}", self.cheats[members[0]].desc),
@@ -258,17 +224,110 @@ impl GameCheats {
         self.cheats.iter().filter(|c| c.enabled).map(|c| c.codes.len() as u32).sum()
     }
 
-    /// Replaces the core's codes with those of the cheats that are on.
-    pub fn send(&self) {
-        let mut device = Device::lock();
-        let _ = device.fpga.write_u32(self.config.clear, 1);
-        let codes = self.cheats.iter().filter(|c| c.enabled).flat_map(|c| c.codes.iter());
-        for (i, code) in codes.enumerate() {
-            let base = self.config.address + 16 * i as u32;
+    /// The codes of the cheats that are on, as the core takes them: flags, address, compare value, value.
+    fn code_words(&self) -> impl Iterator<Item = [u32; 4]> + '_ {
+        self.cheats.iter().filter(|c| c.enabled).flat_map(|c| c.codes.iter()).map(|code| {
             let flags = code.compare.is_some() as u32 | (code.byte as u32) << 1;
-            let words = [flags, code.address, code.compare.unwrap_or(0), code.value];
+            [flags, code.address, code.compare.unwrap_or(0), code.value]
+        })
+    }
+}
+
+pub struct GameCheats {
+    path: PathBuf,
+    config: CoreCheats,
+    /// For each cheat of the file: on or off. What the game keeps of its cheats while the page is closed.
+    enabled: Vec<bool>,
+    /// Only while the Cheats page is open (and from `load` until the codes are sent).
+    menu: Option<Menu>,
+    dirty: bool,
+}
+
+impl GameCheats {
+    /// The game's cheat file: `<rom>.cht` next to the ROM, else `/sdcard/cheats/<folder>/<rom name>.cht`.
+    fn find_file(rom: &Path, config: &CoreCheats) -> Option<PathBuf> {
+        let next_to_rom = rom.with_extension("cht");
+        if next_to_rom.is_file() {
+            return Some(next_to_rom);
+        }
+        let folder = config.folder.as_deref()?;
+        let name = rom.file_stem()?;
+        let path = Path::new(DIR_CHEATS).join(folder).join(name).with_extension("cht");
+        path.is_file().then_some(path)
+    }
+
+    fn read(path: &Path) -> Option<String> {
+        let size = std::fs::metadata(path).ok()?.len();
+        if size > MAX_FILE_BYTES {
+            log::warn!("{} is too large ({} bytes)", path.display(), size);
+            return None;
+        }
+        std::fs::read_to_string(path).ok()
+    }
+
+    /// Reads the game's cheat file; None without a file or without a cheat this core can use. The menu is
+    /// there for `send`; `release_menu` after it.
+    pub fn load(rom: &Path, config: &CoreCheats) -> Option<GameCheats> {
+        let path = Self::find_file(rom, config)?;
+        let menu = Menu::build(&Self::read(&path)?, config, None)?;
+        log::info!("{}: {} cheats, {} menu entries", path.display(), menu.cheats.len(), menu.entries.len());
+        Some(GameCheats { path, config: config.clone(), enabled: menu.enabled(), menu: Some(menu), dirty: false })
+    }
+
+    /// The Cheats page is closed (or was never open): only which cheats are on is kept.
+    pub fn release_menu(&mut self) {
+        self.menu = None;
+    }
+
+    /// The Cheats page opens: the file is read again, with the cheats on that are on now. An empty page if
+    /// the file cannot be read or is no longer the one the game started with.
+    pub fn open_page(&mut self) -> CheatsPage {
+        self.menu = None;
+        self.menu = Self::read(&self.path).and_then(|text| Menu::build(&text, &self.config, Some(&self.enabled)));
+        match self.menu.as_mut() {
+            Some(menu) => menu.take_page(),
+            None => {
+                log::warn!("{}: not read again for the Cheats page", self.path.display());
+                CheatsPage { cells: Vec::new() }
+            }
+        }
+    }
+
+    /// For each cell of the open page: whether it is on. Empty while the page is closed.
+    pub fn on_flags(&self) -> Vec<bool> {
+        self.menu.as_ref().map(|m| m.on_flags()).unwrap_or_default()
+    }
+
+    /// The cell `id` of the page was pressed; the core gets its codes through `write` (address, value). Ok
+    /// with the notification, or Err with the reason it was refused.
+    pub fn activate(&mut self, id: u16, write: &mut dyn FnMut(u32, u32)) -> Result<String, String> {
+        let menu = self.menu.as_mut().ok_or_else(|| "The Cheats page is closed".to_string())?;
+        let text = menu.activate(id, self.config.max_codes)?;
+        self.enabled = menu.enabled();
+        self.dirty = true;
+        self.send(write);
+        Ok(text)
+    }
+
+    /// All the cheats off.
+    pub fn all_off(&mut self, write: &mut dyn FnMut(u32, u32)) {
+        let Some(menu) = self.menu.as_mut() else { return };
+        for cheat in menu.cheats.iter_mut() {
+            cheat.enabled = false;
+        }
+        self.enabled = menu.enabled();
+        self.dirty = true;
+        self.send(write);
+    }
+
+    /// Replaces the core's codes with those of the cheats that are on (`write`: address, value). Needs the menu.
+    pub fn send(&self, write: &mut dyn FnMut(u32, u32)) {
+        let Some(menu) = self.menu.as_ref() else { return };
+        write(self.config.clear, 1);
+        for (i, words) in menu.code_words().enumerate() {
+            let base = self.config.address + 16 * i as u32;
             for (k, word) in words.into_iter().enumerate() {
-                let _ = device.fpga.write_u32(base + 4 * k as u32, word);
+                write(base + 4 * k as u32, word);
             }
         }
     }
@@ -279,10 +338,9 @@ impl GameCheats {
             return Ok(());
         }
         let text = std::fs::read_to_string(&self.path)?;
-        let enabled: Vec<bool> = self.cheats.iter().map(|c| c.enabled).collect();
         let tmp = atomic_file::tmp_path(&self.path);
         let mut file = File::create(&tmp)?;
-        file.write_all(set_enable_lines(&text, &enabled).as_bytes())?;
+        file.write_all(set_enable_lines(&text, &self.enabled).as_bytes())?;
         atomic_file::finalize(file, &tmp, &self.path)?;
         self.dirty = false;
         Ok(())
@@ -539,7 +597,7 @@ fn decode_md(part: &str) -> Option<Code> {
 /// The Cheats page: the single cheats first (without a header), then the lists (one section each, only one on),
 /// then the cheats whose descriptions start with the same words (2 or more, or one word of 7 letters or more,
 /// such as "Infinite"), one section each, named after those words, with the rest of each description in its cell.
-fn layout(cheats: &[Cheat], entries: &[Entry]) -> (Vec<Cell>, Vec<Row>) {
+fn layout(cheats: &[Cheat], entries: &[Entry]) -> Vec<Cell> {
     let words = |c: usize| cheats[c].desc.split_whitespace().collect::<Vec<_>>();
     // A description already shown (any case) is not shown again: libretro's files often have the same cheat in
     // two code formats ("Infinite Lives" / "Infinite lives"). The file keeps every cheat.
@@ -553,7 +611,7 @@ fn layout(cheats: &[Cheat], entries: &[Entry]) -> (Vec<Cell>, Vec<Row>) {
     }
     let mut used = vec![false; cheats.len()];
     // (header, members, words of the header)
-    let mut groups: Vec<(String, Vec<usize>, usize)> = Vec::new();
+    let mut groups: Vec<(Vec<usize>, usize)> = Vec::new();
     for &t in &toggles {
         if used[t] {
             continue;
@@ -575,35 +633,22 @@ fn layout(cheats: &[Cheat], entries: &[Entry]) -> (Vec<Cell>, Vec<Row>) {
                 for &m in &members {
                     used[m] = true;
                 }
-                groups.push((wt[..k].join(" "), members, k));
+                groups.push((members, k));
                 break;
             }
         }
     }
 
     let mut cells: Vec<Cell> = Vec::new();
-    let mut rows: Vec<Row> = Vec::new();
-    let mut section = |header: Option<String>, items: Vec<(Item, String, String)>, radio: bool| {
-        if items.is_empty() {
-            return;
-        }
-        if let Some(header) = header {
-            rows.push(Row::Header(header));
-        }
-        for chunk in items.chunks(COLUMNS) {
-            let first = cells.len();
-            for (item, text, detail) in chunk {
-                cells.push(Cell { item: *item, text: text.clone(), detail: detail.clone() });
-            }
-            rows.push(Row::Cells { cells: (first..cells.len()).collect(), radio });
-        }
+    let mut section = |items: Vec<(Item, String, String)>| {
+        cells.extend(items.into_iter().map(|(item, text, detail)| Cell { item, text, detail }));
     };
     let single = toggles
         .iter()
         .filter(|&&t| !used[t])
         .map(|&t| (Item::Toggle(t), cheats[t].desc.clone(), cheats[t].desc.clone()))
         .collect();
-    section(None, single, false);
+    section(single);
     for (e, entry) in entries.iter().enumerate() {
         if let Entry::Choice { label, cheats: members } = entry {
             let items = members
@@ -615,39 +660,17 @@ fn layout(cheats: &[Cheat], entries: &[Entry]) -> (Vec<Cell>, Vec<Row>) {
                     (Item::Choice(e, k), text, detail)
                 })
                 .collect();
-            section(Some(label.clone()), items, true);
+            section(items);
         }
     }
-    for (header, members, k) in groups {
+    for (members, k) in groups {
         let items = members
             .iter()
             .map(|&m| (Item::Toggle(m), words(m)[k..].join(" "), cheats[m].desc.clone()))
             .collect();
-        section(Some(header), items, false);
+        section(items);
     }
-    (cells, rows)
-}
-
-/// For each cell: its row and the cells above, below, left and right (itself at an edge). Up and down go to the
-/// nearest row of cells (over headers), to the cell in the same column or the row's last one.
-fn navigation(rows: &[Row], cell_count: usize) -> Vec<[u16; 5]> {
-    let cell_rows: Vec<(usize, &Vec<usize>)> = rows
-        .iter()
-        .enumerate()
-        .filter_map(|(r, row)| if let Row::Cells { cells, .. } = row { Some((r, cells)) } else { None })
-        .collect();
-    let mut nav = vec![[0u16; 5]; cell_count];
-    for (k, (r, cells)) in cell_rows.iter().enumerate() {
-        for (c, &id) in cells.iter().enumerate() {
-            let at = |row: &Vec<usize>| row[c.min(row.len() - 1)] as u16;
-            let up = if k > 0 { at(cell_rows[k - 1].1) } else { id as u16 };
-            let down = cell_rows.get(k + 1).map_or(id as u16, |(_, row)| at(row));
-            let left = if c > 0 { cells[c - 1] } else { id } as u16;
-            let right = cells.get(c + 1).copied().unwrap_or(id) as u16;
-            nav[id] = [*r as u16, up, down, left, right];
-        }
-    }
-    nav
+    cells
 }
 
 /// The words the descriptions start with (case-insensitive), if they share some and each has more.
@@ -677,6 +700,116 @@ fn choice_text<'a>(label: &str, desc: &'a str) -> &'a str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FILE: &str = "cheats = 5
+        cheat0_desc = \"Infinite Lives\"
+cheat0_code = \"SXIOPO\"
+cheat0_enable = false
+        cheat1_desc = \"Infinite Time\"
+cheat1_code = \"GOSSIP\"
+cheat1_enable = false
+        cheat2_desc = \"Start on China\"
+cheat2_code = \"0010:01\"
+cheat2_enable = false
+        cheat3_desc = \"Start on Japan\"
+cheat3_code = \"0010:02\"
+cheat3_enable = false
+        cheat4_desc = \"Moon Jump\"
+cheat4_code = \"0020:05\"
+cheat4_enable = true
+";
+
+    fn config() -> CoreCheats {
+        CoreCheats { format: CheatFormat::Nes, address: 0x1000, clear: 0x0FFC, max_codes: 2, folder: None }
+    }
+
+    /// A ROM path in a new folder, with `FILE` as its cheat file.
+    fn game(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("gb321-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("game.cht"), FILE).unwrap();
+        dir.join("game.nes")
+    }
+
+    fn texts(page: &CheatsPage) -> Vec<(&str, bool)> {
+        page.cells.iter().map(|c| (c.text.as_str(), c.on)).collect()
+    }
+
+    #[test]
+    fn page_is_built_when_it_opens() {
+        let rom = game("page");
+        let mut cheats = GameCheats::load(&rom, &config()).unwrap();
+        // The codes of the cheats that are on go to the core once; then the menu is dropped.
+        let mut written = Vec::new();
+        cheats.send(&mut |a, v| written.push((a, v)));
+        assert_eq!(written, [(0x0FFC, 1), (0x1000, 0), (0x1004, 0x20), (0x1008, 0), (0x100C, 5)]);
+        cheats.release_menu();
+        assert!(cheats.menu.is_none() && cheats.on_flags().is_empty());
+        assert_eq!(cheats.enabled, [false, false, false, false, true]);
+
+        // Singles first, then the list, then the cheats that start with the same word.
+        let page = cheats.open_page();
+        assert_eq!(texts(&page), [("Moon Jump", true), ("China", false), ("Japan", false), ("Lives", false), ("Time", false)]);
+        assert_eq!(page.cells[3].detail, "Infinite Lives");
+        // The texts went to the page: the menu keeps none of them.
+        assert!(cheats.menu.as_ref().unwrap().cells.iter().all(|c| c.text.is_empty() && c.detail.is_empty()));
+        std::fs::remove_dir_all(rom.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn choices_outlive_the_page() {
+        let rom = game("choices");
+        let mut cheats = GameCheats::load(&rom, &config()).unwrap();
+        cheats.release_menu();
+        let mut written = Vec::new();
+        // Closed: nothing to press.
+        assert!(cheats.activate(1, &mut |a, v| written.push((a, v))).is_err());
+        assert!(written.is_empty());
+
+        cheats.open_page();
+        assert_eq!(cheats.activate(1, &mut |a, v| written.push((a, v))).unwrap(), "Cheat on: Start on China");
+        assert_eq!(cheats.on_flags(), [true, true, false, false, false]);
+        assert_eq!(written.len(), 1 + 2 * 4);
+        // A list: the other choice takes its place.
+        cheats.activate(2, &mut |_, _| ()).unwrap();
+        assert_eq!(cheats.on_flags(), [true, false, true, false, false]);
+        // The core takes two codes.
+        assert!(cheats.activate(3, &mut |_, _| ()).unwrap_err().starts_with("Too many"));
+        cheats.release_menu();
+
+        // Open again: as it was left, though the file still says otherwise.
+        let page = cheats.open_page();
+        assert_eq!(texts(&page), [("Moon Jump", true), ("China", false), ("Japan", true), ("Lives", false), ("Time", false)]);
+        cheats.all_off(&mut |_, _| ());
+        assert_eq!(cheats.on_flags(), [false; 5]);
+        cheats.activate(4, &mut |_, _| ()).unwrap();
+        cheats.release_menu();
+
+        // Saved without the menu.
+        cheats.persist().unwrap();
+        let saved = std::fs::read_to_string(rom.with_extension("cht")).unwrap();
+        let on: Vec<bool> = parse_cht(&saved).into_iter().map(|c| c.2).collect();
+        assert_eq!(on, [false, true, false, false, false]);
+        let again = GameCheats::load(&rom, &config()).unwrap();
+        assert_eq!(again.enabled, [false, true, false, false, false]);
+        std::fs::remove_dir_all(rom.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_changed_file_gives_an_empty_page() {
+        let rom = game("changed");
+        let mut cheats = GameCheats::load(&rom, &config()).unwrap();
+        cheats.release_menu();
+        std::fs::write(rom.with_extension("cht"), "cheat0_desc = \"Other\"
+cheat0_code = \"0030:01\"
+").unwrap();
+        assert!(cheats.open_page().cells.is_empty());
+        assert_eq!(cheats.enabled, [false, false, false, false, true]);
+        std::fs::remove_file(rom.with_extension("cht")).unwrap();
+        assert!(cheats.open_page().cells.is_empty());
+        std::fs::remove_dir_all(rom.parent().unwrap()).unwrap();
+    }
 
     #[test]
     fn game_genie() {

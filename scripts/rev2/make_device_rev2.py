@@ -6,7 +6,7 @@ The positions come from Eli's rev2 case and board in the Game Bub 0.1 sources (3
 pcb/handheld_rev2/handheld.kicad_pcb, not in this repository), measured in mm from the case center (x) and the case
 bottom (z), and drawn at 0.8 px/mm. The volume buttons are on the left side, the power button on the right side.
 
-The highlight positions for `res/ui/screens/setup.slint` are printed at the end.
+The highlight positions for the Setup screen (`src/ui/setup_screen.rs`) are printed at the end.
 
 Usage: python3 scripts/rev2/make_device_rev2.py
 """
@@ -157,7 +157,7 @@ for x, y in px:
         img.putpixel((x, y), 1)
 img.save(OUT, transparency=0, optimize=True)
 print(f"{OUT}: {W}x{H}")
-print("highlights (x, y) for setup.slint:")
+print("highlights (x, y) for the Setup screen:")
 print(f"  a: {centers['a']}  b: {centers['b']}  home: {home}")
 print(f"  power: x {case_x1 + 1}..{case_x1 + 2}, y {power[0]}..{power[1]}")
 print(f"  volume up: x {case_x0 - 2}..{case_x0 - 1}, y {vol_up[0]}..{vol_up[1]}  volume down: y {vol_down[0]}..{vol_down[1]}")
