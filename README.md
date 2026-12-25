@@ -6,6 +6,19 @@ Color and Game Boy Advance) with my fixes, so you can build all of it. It is not
 
 The ready-to-flash files are in the [releases](../../releases).
 
+## In the sources since v0.7.0 (not in a release yet)
+
+- **GD-ROM discs** for the [Sega Dreamcast core](https://github.com/florin-byte/gamebub-dreamcast): a `.chd` made by
+  `chdman createcd` from a GD-ROM, or a Redump `.cue` with its high-density area. The firmware gives the core the
+  disc's two tables of contents and its sectors; the console's region follows the disc.
+- **A core with a clock gets the local time**, the one the menu shows, not UTC. The Dreamcast BIOS compares the
+  clock with the date it stored and asked for the date again when the clock was behind.
+- The Dreamcast in the Easy menu and in the games index (`make_games_index.py`: folders `dreamcast` / `dc`).
+- For the Dreamcast core only, the firmware writes a small log next to the core's files, `dc_diag.txt`: the core's
+  counters and the disc read times. It is there to find defects while the core is young.
+
+Tested on my rev2 console with the Dreamcast core. To use it, build the firmware as described below.
+
 ## Update v0.7.0 (15 Dec 2026)
 
 The biggest change is under the hood: the menus are no longer drawn by Slint. The firmware draws them itself, one

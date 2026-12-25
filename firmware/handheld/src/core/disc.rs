@@ -86,6 +86,7 @@ const COOKED_SIZE: usize = 2048;
 const SYNC: [u8; 12] = [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00];
 /// The absolute LBA of the first sector of the first file.
 const FIRST_LBA: u32 = 150;
+pub const HD_FAD: u32 = 45150;
 const MAX_TRACKS: usize = 99;
 
 #[derive(Debug)]
@@ -170,6 +171,8 @@ pub struct DiscImage {
     tracks: Vec<Track>,
     /// The first sector after the last track.
     lead_out: u32,
+    /// First track in the high-density area; absent for a CD.
+    hd_track: Option<u8>,
 }
 
 /// Minutes, seconds and frames of an absolute LBA, in BCD: `0x00MMSSFF`.
@@ -326,7 +329,7 @@ fn finish_track(
                 track.number, previous.number
             ));
         }
-        previous.end = track.start - 1;
+        if previous.end == 0 { previous.end = track.start - 1; }
     }
     tracks.push(track);
     Ok(())
@@ -387,6 +390,7 @@ impl DiscImage {
                 other: None,
                 tracks: vec![track],
                 lead_out: FIRST_LBA + sectors,
+                hd_track: None,
             })
         }
     }
@@ -445,11 +449,26 @@ impl DiscImage {
         };
 
         let mut pending: Option<Pending> = None;
+        let mut hd_track = None;
+        let mut hd_file_pending = false;
         for line in text.lines() {
             let line = line.trim();
             let (keyword, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
             let rest = rest.trim();
             match keyword.to_ascii_uppercase().as_str() {
+                "REM" if rest.eq_ignore_ascii_case("HIGH-DENSITY AREA") => {
+                    if hd_track.is_some() || files.is_empty() {
+                        return Err("misplaced HIGH-DENSITY AREA".into());
+                    }
+                    finish_track(pending.take(), &files, &mut tracks, file_base, &mut shift)?;
+                    let end = file_base.checked_add(shift)
+                        .and_then(|n| n.checked_add(file_sectors.unwrap_or(0)))
+                        .ok_or("disc address overflow")?;
+                    if end > HD_FAD { return Err("low-density area overlaps high-density area".into()); }
+                    tracks.last_mut().ok_or("no low-density tracks")?.end = end - 1;
+                    hd_track = Some(tracks.len() as u8 + 1);
+                    hd_file_pending = true;
+                }
                 "FILE" => {
                     finish_track(pending.take(), &files, &mut tracks, file_base, &mut shift)?;
                     // FILE "name" TYPE, or FILE name TYPE
@@ -466,7 +485,11 @@ impl DiscImage {
                         return Err(format!("{name}: unsupported file type {kind}"));
                     }
                     let file_path: PathBuf = dir.join(name);
-                    if let Some(previous) = files.last() {
+                    if hd_file_pending {
+                        file_base = HD_FAD;
+                        shift = 0;
+                        hd_file_pending = false;
+                    } else if let Some(previous) = files.last() {
                         file_base = file_base.checked_add(sectors_of(previous, file_size, file_sectors)?)
                             .ok_or("disc address overflow")?;
                     }
@@ -475,6 +498,7 @@ impl DiscImage {
                     files.push(ImageFile::new(file_path, false)?);
                 }
                 "TRACK" => {
+                    if hd_file_pending { return Err("HIGH-DENSITY AREA must precede a FILE".into()); }
                     finish_track(pending.take(), &files, &mut tracks, file_base, &mut shift)?;
                     let (number, mode) = rest
                         .split_once(char::is_whitespace)
@@ -543,6 +567,7 @@ impl DiscImage {
             }
         }
         finish_track(pending.take(), &files, &mut tracks, file_base, &mut shift)?;
+        if hd_file_pending { return Err("no high-density tracks".into()); }
         if tracks.is_empty() {
             return Err("no tracks".to_string());
         }
@@ -555,7 +580,7 @@ impl DiscImage {
         }
         last.end = lead_out - 1;
 
-        Ok(DiscImage { files, chd: None, work: None, back: None, first: None, other: None, tracks, lead_out })
+        Ok(DiscImage { files, chd: None, work: None, back: None, first: None, other: None, tracks, lead_out, hd_track })
     }
 
     /// Open a CHD. As in MAME (`cdrom_file`), a track's pregap is either in
@@ -568,10 +593,15 @@ impl DiscImage {
         let mut tracks = Vec::new();
         let mut lba = FIRST_LBA;
         for t in &chd.tracks {
+            if chd.gdrom && t.number == 3 {
+                if lba > HD_FAD { return Err("low-density area overlaps high-density area".into()); }
+                lba = HD_FAD;
+            }
             let start = lba;
             let index1 = start + t.pregap;
             let data_start = if t.pregap_in_data { start } else { index1 };
-            let data_end = data_start + t.frames - 1;
+            let data_end = data_start.checked_add(t.frames - t.pad)
+                .and_then(|n| n.checked_sub(1)).ok_or("disc address overflow")?;
             let end = data_end + t.postgap;
             files.push(ImageFile::new(path.to_path_buf(), t.cooked)?);
             tracks.push(Track {
@@ -585,9 +615,13 @@ impl DiscImage {
                 file: files.len() - 1,
                 file_sector: t.chd_frame as u64,
             });
-            lba = end + 1;
+            // A GD-ROM track's PAD frames are in its FRAMES but in no file: the gap up to the next track (MAME's
+            // logical layout; chdman extracts track 2 of a GD-ROM at LBA = track 1's FRAMES). The track and the
+            // lead-out end with the data, as on the disc.
+            lba = end + 1 + t.pad;
         }
-        Ok(DiscImage { files, chd: Some(chd), work: None, back: None, first: None, other: None, tracks, lead_out: lba })
+        let hd_track = chd.gdrom.then_some(3);
+        Ok(DiscImage { files, chd: Some(chd), work: None, back: None, first: None, other: None, tracks, lead_out: lba, hd_track })
     }
 
     /// Whether this CHD still needs the caller's work pieces.
@@ -673,6 +707,44 @@ impl DiscImage {
             ]);
         }
         words.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+
+    /// Dreamcast information block and single flat-file mapping, little-endian words.
+    /// TOC/session records themselves contain a control byte and a big-endian 24-bit FAD.
+    pub fn gdrom_table(&self) -> Vec<u8> {
+        let mut table = vec![0u8; 0x1000];
+        let record = |bytes: &mut [u8], control: u8, fad: u32| {
+            bytes[0] = control;
+            bytes[1..4].copy_from_slice(&fad.to_be_bytes()[1..]);
+        };
+        let control = |t: &Track| if t.audio { 0x01 } else { 0x41 };
+        let high = |t: &Track| self.hd_track.is_some_and(|n| t.number >= n);
+        for hd in [false, true] {
+            let area: Vec<_> = self.tracks.iter().filter(|t| high(t) == hd).collect();
+            let Some(first) = area.first() else { continue };
+            let last = area.last().unwrap();
+            let base = if hd { 0x200 } else { 0 };
+            table[base..base + 408].fill(0xff);
+            for t in &area {
+                let at = base + (t.number as usize - 1) * 4;
+                record(&mut table[at..at + 4], control(t), t.index1);
+            }
+            table[base + 396..base + 400].copy_from_slice(&[control(first), first.number, 0, 0]);
+            table[base + 400..base + 404].copy_from_slice(&[control(last), last.number, 0, 0]);
+            record(&mut table[base + 404..base + 408], control(last), last.end + 1);
+        }
+        let sessions = if self.hd_track.is_some() { 2 } else { 1 };
+        table[0x400..0x403].copy_from_slice(&[
+            if self.hd_track.is_some() { 0x80 } else { 0x10 }, sessions, sessions + 1,
+        ]);
+        record(&mut table[0x408..0x40c], sessions, self.lead_out);
+        record(&mut table[0x40c..0x410], 1, self.tracks[0].index1);
+        if let Some(n) = self.hd_track {
+            record(&mut table[0x410..0x414], 2, self.tracks[n as usize - 1].index1);
+        }
+        // +0x800 is zero: FILE_READ exposes the whole disc starting at LBA 0.
+        table[0xffc..].copy_from_slice(&0x4443_0001u32.to_le_bytes());
+        table
     }
 
     /// Transfer bytes at the FILE_READ offset, including silence past lead-out.

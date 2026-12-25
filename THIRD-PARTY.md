@@ -54,7 +54,7 @@ The pictures of the consoles in the Easy menu (`assets/consoles/*.png`, and `fir
 made from them by `scripts/rev2/make_console_icons.py`, which are part of the firmware image) are from
 [KyleBing/retro-game-console-icons](https://github.com/KyleBing/retro-game-console-icons) (`b4facf0`, the 600-pixel
 TrimUI series), licensed under CC BY 4.0. Changes: the files were renamed after the cores (FC -> NES, SFC -> SNES,
-MS -> SMS, PS -> PSX, ARCADE -> Other) and, for the firmware, scaled down to fit 96 x 64 with 15-bit color.
+MS -> SMS, PS -> PSX, ARCADE -> Other; DC is unchanged) and, for the firmware, scaled down to fit 96 x 64 with 15-bit color.
 `Jaguar.png` is not from that set: it is Florin's, drawn by `scripts/rev2/draw_jaguar_icon.py`, GPL-3.0-only.
 
 ## Not included

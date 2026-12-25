@@ -25,8 +25,9 @@ SERIES = [
 ]
 TAGS = dict(zip(
     ["Game-Bub.GB", "Game-Bub.GBA", "Retro-Bub.SMS", "Retro-Bub.GG", "Retro-Bub.Lynx",
-     "Retro-Bub.MD", "Retro-Bub.SNES", "Retro-Bub.NES", "Retro-Bub.Saturn", "Retro-Bub.Jaguar"],
-    ["GB", "GBA", "SMS", "GG", "LYNX", "MD", "SNES", "NES", "SAT", "JAG"],
+     "Retro-Bub.MD", "Retro-Bub.SNES", "Retro-Bub.NES", "Retro-Bub.Saturn", "Retro-Bub.Jaguar",
+     "Retro-Bub.Dreamcast"],
+    ["GB", "GBA", "SMS", "GG", "LYNX", "MD", "SNES", "NES", "SAT", "JAG", "DC"],
 ))
 FOLDERS = {
     "GB": {"gb", "gameboy"}, "GBC": {"gbc", "gameboycolor"},
@@ -34,6 +35,7 @@ FOLDERS = {
     "GG": {"gg", "gamegear"}, "MD": {"md", "megadrive", "genesis"},
     "SAT": {"saturn"}, "JAG": {"jaguar"}, "SNES": {"snes"},
     "NES": {"nes"}, "LYNX": {"lynx"}, "PSX": {"psx", "ps1", "playstation"},
+    "DC": {"dreamcast", "dc"},
 }
 LIBRETRO = {
     ("Game-Bub.GB", "GB"): "Nintendo - Game Boy",
@@ -48,6 +50,7 @@ LIBRETRO = {
     ("Retro-Bub.Saturn", "SAT"): "Sega - Saturn",
     ("Retro-Bub.Jaguar", "JAG"): "Atari - Jaguar",
     ("Retro-Bub.PSX", "PSX"): "Sony - PlayStation",
+    ("Retro-Bub.Dreamcast", "DC"): "Sega - Dreamcast",
 }
 NEVER_GAMES = {"sav", "srm", "cht", "bak", "json", "txt"}
 NO_THUMB = 0xFFFFFFFF
@@ -129,7 +132,9 @@ def read_cores(card):
         if not folder.is_dir() or folder.name.startswith(".") or folder.is_symlink():
             continue
         metadata = json.loads((folder / "core.json").read_text(encoding="utf-8"))["metadata"]
-        files = json.loads((folder / "files.json").read_text(encoding="utf-8"))["files"]
+        # A core that opens no files (a test core) has no files.json and no games.
+        files_json = folder / "files.json"
+        files = json.loads(files_json.read_text(encoding="utf-8"))["files"] if files_json.exists() else []
         core_id, name = metadata["id"], metadata["name"]
         extensions = {ext.lower().lstrip(".") for item in files
                       if item.get("id") == 0 and item.get("user_selected") is True

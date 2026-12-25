@@ -27,6 +27,7 @@ mod chd_codec;
 mod chd_work;
 mod cheats;
 mod command;
+mod dc_region;
 mod disc;
 pub mod diag_log;
 mod error;
@@ -249,8 +250,15 @@ impl CoreManager {
 
     pub fn exit_core(&mut self, released: Option<crate::util::signal::Signal>) {
         if self.stage == Stage::Running {
+            DC_PROBE_ON.store(false, std::sync::atomic::Ordering::Relaxed);
             let _ = self.run_core_command(&[command::CORE_HALT], &mut [], NOTIFY_TIMEOUT);
             self.log_core_diag("exit");
+            if self.core_info.as_ref().is_some_and(|c| c.id.as_str() == DC_PROBE_CORE) {
+                if let Some(line) = Self::diag_line(self.core_info.as_ref().unwrap(), "exit") {
+                    dc_probe_append(&line);
+                }
+                dc_probe_append(&dc_probe_bios());
+            }
             crate::link::log_memory_now("core-exit");
 
             if let Err(e) = self.persist_files() {
@@ -368,7 +376,8 @@ impl CoreManager {
             return;
         };
         let mut device = Device::lock();
-        let now = device.get_datetime();
+        // local time, as the menu shows it (GB-421): UTC made the Dreamcast BIOS ask for the date again
+        let now = crate::util::localtime::to_local(device.get_datetime());
         let words = rtc::pack(
             now.year() as u32,
             u8::from(now.month()) as u32,
@@ -453,6 +462,7 @@ impl CoreManager {
         }
 
         self.load_files()?;
+        self.apply_disc_region();
         self.update_setting_labels();
 
         // Transmit initial settings values
@@ -511,8 +521,13 @@ impl CoreManager {
         let _ = Device::lock().fpga.write_u32(fpga::REG_CTRL_VIBRATE, 1);
 
         self.send_rtc();
+        // GB-419 probe: the BIOS image in SDRAM, read back before the core runs.
+        if self.core_info.as_ref().is_some_and(|c| c.id.as_str() == DC_PROBE_CORE) {
+            dc_probe_append(&dc_probe_bios());
+        }
         let _ = self.run_core_command(&[command::CORE_RUN], &mut [], NOTIFY_TIMEOUT);
         self.log_core_diag("start");
+        self.start_dc_probe();
         crate::link::set_link_running(
             matches!(&self.core_handler, CoreHandlerImpl::Gameboy(_) | CoreHandlerImpl::Gba(_)),
             matches!(&self.core_handler, CoreHandlerImpl::Gba(_)));
@@ -525,8 +540,72 @@ impl CoreManager {
 
     fn log_core_diag(&self, phase: &str) {
         let Some(core) = self.core_info.as_ref() else { return };
-        if core.diag_log.is_empty() {
+        if let Some(line) = Self::diag_line(core, phase) {
+            log::info!("{line}");
+        }
+    }
+
+    /// GB-419 probe: for the Dreamcast core, the diag registers once a second for 15 s, appended to the card.
+    fn start_dc_probe(&self) {
+        let Some(core) = self.core_info.as_ref() else { return };
+        if core.id.as_str() != DC_PROBE_CORE || core.diag_log.is_empty() {
             return;
+        }
+        let entries: Vec<(String, u32)> = core.diag_log.iter().map(|e| (e.name.clone(), e.address)).collect();
+        let id = core.id.to_string();
+        DC_PROBE_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+        let started = std::thread::Builder::new()
+            .name("dcprobe".into())
+            .stack_size(12288)
+            .spawn(move || {
+                let t0 = std::time::Instant::now();
+                for second in 1..=15u32 {
+                    std::thread::sleep(Duration::from_secs(1));
+                    if !DC_PROBE_ON.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
+                    let mut line = String::with_capacity(48 + entries.len() * 24);
+                    let _ = write!(line, "t={second} ms={} {id}:", t0.elapsed().as_millis());
+                    for (name, address) in &entries {
+                        let value = Device::lock().fpga.read_u32(*address);
+                        match value {
+                            Ok(v) => { let _ = write!(line, " {name}={v:08x}"); }
+                            Err(_) => { let _ = write!(line, " {name}=????????"); }
+                        }
+                    }
+                    dc_probe_append(&line);
+                }
+                // Then, while the core runs: every 2 s, the counts that tell how the disc keeps up (a few
+                // registers and the firmware's own figures, all running totals).
+                const KEPT: [&str; 4] = ["frames", "samples", "disc_reads", "requests"];
+                let mut second = 15u32;
+                loop {
+                    std::thread::sleep(Duration::from_secs(2));
+                    if !DC_PROBE_ON.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
+                    second += 2;
+                    let mut line = String::with_capacity(200);
+                    let _ = write!(line, "d={second} ms={}", t0.elapsed().as_millis());
+                    for (name, address) in entries.iter().filter(|(n, _)| KEPT.contains(&n.as_str())) {
+                        if let Ok(v) = Device::lock().fpga.read_u32(*address) {
+                            let _ = write!(line, " {name}={v:08x}");
+                        }
+                    }
+                    let _ = write!(line, " {}", files_disc::disc_stats());
+                    let w0 = std::time::Instant::now();
+                    dc_probe_append(&line);
+                    DC_PROBE_WRITE_US.fetch_add(w0.elapsed().as_micros() as u32, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        if let Err(e) = started {
+            log::error!("dc probe: thread not started: {e}");
+        }
+    }
+
+    fn diag_line(core: &CoreInfo, phase: &str) -> Option<String> {
+        if core.diag_log.is_empty() {
+            return None;
         }
 
         let mut line = String::with_capacity(32 + core.id.len() + core.diag_log.len() * 24);
@@ -545,7 +624,7 @@ impl CoreManager {
                 }
             }
         }
-        log::info!("{line}");
+        Some(line)
     }
 
     fn load_bitstream(&mut self) {
@@ -572,4 +651,50 @@ impl CoreManager {
             core_handler.on_after_program();
         }
     }
+}
+
+// GB-419 probe (test firmware only): where the Dreamcast core stops on the console.
+const DC_PROBE_CORE: &str = "Retro-Bub.Dreamcast";
+const DC_PROBE_FILE: &str = "/sdcard/dc_diag.txt";
+static DC_PROBE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Microseconds the probe has spent writing its lines to the card (they share the card with the disc).
+pub(super) static DC_PROBE_WRITE_US: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn dc_probe_append(line: &str) {
+    use std::io::Write as _;
+    let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(DC_PROBE_FILE) else {
+        log::error!("dc probe: {DC_PROBE_FILE} not opened");
+        return;
+    };
+    let _ = writeln!(file, "{line}");
+    let _ = file.flush();
+    let _ = file.sync_all();
+}
+
+/// The first 1 KiB of the BIOS as the core's SDRAM holds it (host 0x1000_0000): its first words and a checksum.
+fn dc_probe_bios() -> String {
+    let mut line = String::with_capacity(160);
+    let mut sum: u32 = 0;
+    let mut fnv: u32 = 0x811c_9dc5;
+    let mut errors = 0u32;
+    let mut first = [0u32; 4];
+    for k in 0..256u32 {
+        let value = Device::lock().fpga.read_u32(0x1000_0000 + 4 * k);
+        match value {
+            Ok(v) => {
+                if k < 4 {
+                    first[k as usize] = v;
+                }
+                sum = sum.wrapping_add(v);
+                fnv = (fnv ^ v).wrapping_mul(0x0100_0193);
+            }
+            Err(_) => errors += 1,
+        }
+    }
+    let _ = write!(
+        line,
+        "bios1k sum={sum:08x} fnv={fnv:08x} first={:08x} {:08x} {:08x} {:08x} spi_errors={errors}",
+        first[0], first[1], first[2], first[3]
+    );
+    line
 }

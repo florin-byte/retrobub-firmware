@@ -367,3 +367,16 @@ def test_console_pictures_are_trimmed_scaled_and_named_by_core(tmp_path):
         pixel = struct.unpack_from("<H", data, 8 + (24 * 96 + 48) * 2)[0]
         assert pixel & 0x8000 and pixel & 0x1F == blue
     assert not list((card / "games" / "consoles").glob(".*"))
+
+
+def test_a_core_without_files_json_has_no_games(tmp_path):
+    """A test core (a memory probe) has only core.json: it is listed with no games, the rest is indexed."""
+    core(tmp_path, "Retro-Bub.Dreamcast", ["chd", "cue"])
+    put(tmp_path, "cores/Retro-Bub.UmemTest150/core.json", json.dumps({
+        "metadata": {"id": "Retro-Bub.UmemTest150", "name": "UmemTest 150"}}).encode())
+    put(tmp_path, "roms/dreamcast/Sonic Adventure (USA).chd")
+    cores = writer.read_cores(tmp_path)
+    probe = next(c for c in cores if c.id == "Retro-Bub.UmemTest150")
+    assert probe.extensions == set()
+    games, skipped = writer.scan_games(tmp_path, cores)
+    assert [cores[g.core].tag for g in games] == ["DC"] and not skipped

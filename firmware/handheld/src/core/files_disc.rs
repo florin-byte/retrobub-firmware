@@ -25,6 +25,28 @@ use crate::device::{
 
 use super::{chd_work, command, disc, CoreManager};
 
+// GB-419 probe: how the disc reads go (running totals; the largest single call is cleared when read).
+static DISC_CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static DISC_BYTES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static DISC_SPI_US: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static DISC_READ_US: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static DISC_MAX_US: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The probe's figures as text: calls, bytes sent, ms in the image (card and CHD), ms in the transfer,
+/// the longest call in ms since the last line, ms the probe itself wrote to the card.
+pub(super) fn disc_stats() -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    format!(
+        "fw_calls={} fw_bytes={} fw_read_ms={} fw_spi_ms={} fw_max_ms={} fw_log_ms={}",
+        DISC_CALLS.load(Relaxed),
+        DISC_BYTES.load(Relaxed),
+        DISC_READ_US.load(Relaxed) / 1000,
+        DISC_SPI_US.load(Relaxed) / 1000,
+        DISC_MAX_US.swap(0, Relaxed) / 1000,
+        super::DC_PROBE_WRITE_US.load(Relaxed) / 1000,
+    )
+}
+
 /// What [`CoreManager::open_image`] says when the heap has no room for a CHD's work space.
 const NO_MEMORY: &str = "not enough memory for a CHD";
 
@@ -185,6 +207,71 @@ impl CoreManager {
         let _ = self.disc_image(file_id);
     }
 
+    /// Dreamcast (the core with a `dc_flash.bin` and a disc): the flash image
+    /// the core has just received takes the region of the disc when its own is
+    /// not one the disc is made for (`dc_region`). The file is not changed.
+    pub(super) fn apply_disc_region(&mut self) {
+        use std::io::{Read, Seek, SeekFrom};
+        let Some(core) = self.core_info.as_ref() else {
+            return;
+        };
+        let Some(flash) = core.files.iter().find(|f| f.filename.as_deref() == Some("dc_flash.bin")) else {
+            return;
+        };
+        let (address, word_size, speed) = (flash.address, flash.transfer_word_size, flash.max_transfer_speed);
+        let flash_path = core.core_dir.join("dc_flash.bin");
+        let disc_id = core.files.iter().enumerate().find_map(|(i, f)| {
+            (f.on_demand && f.disc && self.selected_files.get(i).is_some_and(|p| p.is_some())).then_some(f.id)
+        });
+        let Some(disc_id) = disc_id else {
+            return;
+        };
+        // The disc's first sector of the high-density area, through the scratch buffer as a disc read.
+        let symbols = {
+            let Some(mut scratch) = crate::bitstream::SCRATCH.take() else {
+                log::warn!("Disc region: scratch buffer busy");
+                return;
+            };
+            let Ok(image) = self.disc_image(disc_id) else {
+                return;
+            };
+            let (buffer, spare) = scratch.whole().split_at_mut(disc::SECTOR_SIZE);
+            let sector: &mut [u8; disc::SECTOR_SIZE] = buffer.try_into().unwrap();
+            if let Err(e) = image.read_sector_with(disc::HD_FAD, sector, spare) {
+                log::warn!("Disc region: {e}");
+                return;
+            }
+            super::dc_region::area_symbols(&sector[..])
+        };
+        let Some(symbols) = symbols else {
+            log::info!("Disc region: not a Dreamcast disc, the flash stays");
+            return;
+        };
+        let Ok(mut file) = std::fs::File::open(&flash_path) else {
+            return;
+        };
+        for at in super::dc_region::RECORDS {
+            let mut record = [0u8; super::dc_region::RECORD_BYTES];
+            if file.seek(SeekFrom::Start(at as u64)).is_err() || file.read_exact(&mut record).is_err() {
+                return;
+            }
+            let Some(new) = super::dc_region::record_for(symbols, &record) else {
+                continue;
+            };
+            log::info!(
+                "Disc region: areas '{}', flash record at {at:#x} {} -> {}",
+                String::from_utf8_lossy(&symbols),
+                String::from_utf8_lossy(&record[..5]),
+                String::from_utf8_lossy(&new[..5]),
+            );
+            let clock = Some(Hertz(speed * 1000 * 2));
+            if Device::lock().fpga.spi_write(clock, SpiCommand::new(word_size), address + at, &new).is_err() {
+                log::error!("Disc region: the write failed");
+                return;
+            }
+        }
+    }
+
     /// The disc in file `file_id`, opened on its first use.
     fn disc_image(&mut self, file_id: u16) -> Result<&mut disc::DiscImage, u32> {
         if self.open_disc.as_ref().is_some_and(|(id, _)| *id == file_id) {
@@ -273,14 +360,30 @@ impl CoreManager {
         let command = SpiCommand::new(fpga::FpgaSpiWordSize::Bits32);
 
         let mut transferred = 0;
+        let t_all = std::time::Instant::now();
+        let mut spi_us = 0u32;
         let read = image.read_at_with(offset, length, sector, spare, |at, bytes| {
             let target = address.checked_add(at as u32)
                 .ok_or(std::io::ErrorKind::InvalidInput)?;
+            let t_spi = std::time::Instant::now();
             Device::lock().fpga.spi_write(Some(write_clock), command, target, bytes)
                 .map_err(|_| std::io::Error::from(std::io::ErrorKind::Other))?;
+            spi_us += t_spi.elapsed().as_micros() as u32;
             transferred += bytes.len();
             Ok(())
         });
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let all_us = t_all.elapsed().as_micros() as u32;
+            DISC_CALLS.fetch_add(1, Relaxed);
+            DISC_BYTES.fetch_add(transferred as u32, Relaxed);
+            DISC_SPI_US.fetch_add(spi_us, Relaxed);
+            DISC_READ_US.fetch_add(all_us.saturating_sub(spi_us), Relaxed);
+            // (no fetch_max: the Xtensa back end does not build it)
+            if all_us > DISC_MAX_US.load(Relaxed) {
+                DISC_MAX_US.store(all_us, Relaxed);
+            }
+        }
         result[1] = transferred as u32;
         if let Err(e) = read {
             log::error!("Disc read: {e}");
@@ -293,6 +396,15 @@ impl CoreManager {
     /// `DISC_GET_TOC` (file, address): the disc's table of contents
     /// ([`disc::DiscImage::toc`]) to the core's memory.
     pub(super) fn handle_disc_get_toc(&mut self, params: &[u32], result: &mut [u32]) -> bool {
+        self.handle_disc_table(params, result, false)
+    }
+
+    /// `DISC_GET_GDROM_TABLE` (file, address): Dreamcast TOCs and flat-file mapping.
+    pub(super) fn handle_disc_get_gdrom_table(&mut self, params: &[u32], result: &mut [u32]) -> bool {
+        self.handle_disc_table(params, result, true)
+    }
+
+    fn handle_disc_table(&mut self, params: &[u32], result: &mut [u32], gdrom: bool) -> bool {
         let file_id = params[0] as u16;
         let address = params[1];
         if !self.is_disc_file(file_id) {
@@ -306,16 +418,23 @@ impl CoreManager {
                 return false;
             }
         };
-        let toc = image.toc();
-        let ok = Device::lock()
+        let toc = if gdrom { image.gdrom_table() } else { image.toc() };
+        if address.checked_add(toc.len() as u32 - 1).is_none() {
+            result[0] = command::FILE_STATUS_ERR_IO;
+            return false;
+        }
+        // Only the information words and the two mapping words are part of this request.
+        let ranges = if gdrom { vec![0..264 * 4, 0x800..0x804, 0xffc..0x1000] }
+            else { vec![0..toc.len()] };
+        let ok = ranges.into_iter().all(|range| Device::lock()
             .fpga
             .spi_write(
                 Some(MAX_SPI_READ_CLOCK),
                 SpiCommand::new(fpga::FpgaSpiWordSize::Bits32),
-                address,
-                &toc,
+                address + range.start as u32,
+                &toc[range],
             )
-            .is_ok();
+            .is_ok());
         result[0] = if ok { command::FILE_STATUS_OK } else { command::FILE_STATUS_ERR_IO };
         ok
     }

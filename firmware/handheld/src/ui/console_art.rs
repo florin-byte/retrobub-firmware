@@ -44,6 +44,7 @@ art! {
     SATURN = "Saturn";
     JAGUAR = "Jaguar";
     PSX = "PSX";
+    DC = "DC";
     OTHER = "Other";
 }
 
@@ -74,6 +75,8 @@ fn known_art(core_id: &str) -> Option<&'static Art> {
         &JAGUAR
     } else if is(&["PSX"]) {
         &PSX
+    } else if is(&["Dreamcast", "DC"]) {
+        &DC
     } else {
         return None;
     })
@@ -110,6 +113,8 @@ pub fn year(core_id: &str) -> Option<u16> {
         1994
     } else if is(&["Jaguar"]) {
         1993
+    } else if is(&["Dreamcast", "DC"]) {
+        1998
     } else {
         return None;
     })
@@ -153,7 +158,8 @@ mod tests {
     #[test]
     fn a_core_has_its_consoles_picture() {
         for id in ["Game-Bub.GB", "Game-Bub.GBA", "Retro-Bub.NES", "Retro-Bub.SNES", "Retro-Bub.SMS", "Retro-Bub.MD",
-            "Retro-Bub.GG", "Retro-Bub.Lynx", "Retro-Bub.Saturn", "Retro-Bub.Jaguar", "Retro-Bub.PSX"]
+            "Retro-Bub.GG", "Retro-Bub.Lynx", "Retro-Bub.Saturn", "Retro-Bub.Jaguar", "Retro-Bub.PSX",
+            "Retro-Bub.Dreamcast"]
         {
             assert!(known(id), "{id}");
             assert!(year(id).is_some(), "{id}");
@@ -161,5 +167,7 @@ mod tests {
         assert!(!known("Someone.Else") && !known(""));
         assert!(core::ptr::eq(art("Someone.Else"), &OTHER));
         assert!(core::ptr::eq(art("retro-bub.saturn"), &SATURN));
+        assert!(core::ptr::eq(art("Retro-Bub.Dreamcast"), &DC));
+        assert_eq!(year("Retro-Bub.Dreamcast"), Some(1998));
     }
 }

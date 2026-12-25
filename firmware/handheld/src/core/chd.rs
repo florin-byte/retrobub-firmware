@@ -87,6 +87,8 @@ pub struct ChdTrack {
     pub cooked: bool,
     /// Frames of the track in the CHD (its pregap included if `pregap_in_data`).
     pub frames: u32,
+    /// GD-ROM gap padding included in FRAMES, but not backed by a track file.
+    pub pad: u32,
     pub pregap: u32,
     /// The pregap's sectors are in the CHD (a cue sheet's `INDEX 00`), before index 1.
     pub pregap_in_data: bool,
@@ -371,6 +373,7 @@ pub struct Chd {
     /// The hunk held in the caller's first work piece (audio big-endian).
     cached: Option<u32>,
     pub tracks: Vec<ChdTrack>,
+    pub gdrom: bool,
 }
 
 fn be16(b: &[u8]) -> u32 {
@@ -457,7 +460,7 @@ impl Chd {
         let hunk_count = hunk_count as u32;
         let frames_per_hunk = hunk_bytes as usize / FRAME_SIZE;
 
-        let tracks = Self::read_tracks(&mut file, meta_offset).map_err(|e| format!("{}: {e}", path.display()))?;
+        let (tracks, gdrom) = Self::read_tracks(&mut file, meta_offset).map_err(|e| format!("{}: {e}", path.display()))?;
         let map = if codecs[0] == CODEC_NONE {
             Map::Raw(map_offset)
         } else {
@@ -476,6 +479,7 @@ impl Chd {
             map,
             cached: None,
             tracks,
+            gdrom,
         });
         let frames: u64 = chd.tracks.iter().map(|t| (t.chd_frame + t.frames) as u64).max().unwrap_or(0);
         if frames > hunk_count as u64 * frames_per_hunk as u64 {
@@ -491,9 +495,10 @@ impl Chd {
     }
 
     /// The tracks, from the `CHT2` (or older `CHTR`) metadata entries.
-    fn read_tracks(file: &mut File, mut offset: u64) -> Result<Vec<ChdTrack>, String> {
+    fn read_tracks(file: &mut File, mut offset: u64) -> Result<(Vec<ChdTrack>, bool), String> {
         let mut found: Vec<Option<ChdTrack>> = vec![None; MAX_TRACKS];
         let mut entries = 0;
+        let mut gdrom = None;
         while offset != 0 {
             entries += 1;
             if entries > 10_000 {
@@ -506,17 +511,23 @@ impl Chd {
             let meta_tag = be32(&header);
             let length = be24(&header[5..]) as usize;
             let next = be64(&header[8..]);
-            if meta_tag == META_GDROM || meta_tag == META_GDROM_OLD {
-                return Err("a GD-ROM image".into());
+            if meta_tag == META_GDROM_OLD {
+                return Err("legacy CHGT GD-ROM metadata (recreate with a current chdman)".into());
             }
-            if meta_tag == META_TRACK || meta_tag == META_TRACK2 {
+            if matches!(meta_tag, META_TRACK | META_TRACK2 | META_GDROM) {
+                let is_gd = meta_tag == META_GDROM;
+                if gdrom.is_some_and(|previous| previous != is_gd) {
+                    return Err("mixed CD and GD-ROM metadata".into());
+                }
+                gdrom = Some(is_gd);
                 if length > 256 {
                     return Err("track metadata too long".into());
                 }
                 let mut text = vec![0u8; length];
                 file.read_exact(&mut text).map_err(|e| format!("metadata: {e}"))?;
                 let text = String::from_utf8_lossy(&text);
-                let track = Self::parse_track(text.trim_end_matches('\0'))?;
+                let mut track = Self::parse_track(text.trim_end_matches('\0'))?;
+                if !is_gd { track.pad = 0; }
                 let slot = &mut found[track.number as usize - 1];
                 if slot.is_some() {
                     return Err(format!("track {} twice", track.number));
@@ -535,7 +546,11 @@ impl Chd {
             t.chd_frame = chd_frame;
             chd_frame += t.frames.div_ceil(TRACK_PADDING) * TRACK_PADDING;
         }
-        Ok(tracks)
+        let gdrom = gdrom.unwrap_or(false);
+        if gdrom && tracks.len() < 3 {
+            return Err("GD-ROM has no high-density track 3".into());
+        }
+        Ok((tracks, gdrom))
     }
 
     /// `TRACK:1 TYPE:MODE1_RAW SUBTYPE:NONE FRAMES:330030 PREGAP:0 PGTYPE:MODE1 PGSUB:RW POSTGAP:0`
@@ -564,8 +579,9 @@ impl Chd {
         };
         let frames = number_of("FRAMES")?;
         let pregap = number_of("PREGAP")?;
+        let pad = number_of("PAD")?;
         let pregap_in_data = pregap > 0 && field("PGTYPE").map_or(false, |t| t.starts_with('V'));
-        if frames == 0 || (pregap_in_data && pregap >= frames) {
+        if frames == 0 || pad >= frames || (pregap_in_data && pregap >= frames - pad) {
             return Err(format!("bad track metadata: {text}"));
         }
         Ok(ChdTrack {
@@ -573,6 +589,7 @@ impl Chd {
             audio,
             cooked,
             frames,
+            pad,
             pregap,
             pregap_in_data,
             postgap: number_of("POSTGAP")?,

@@ -26,6 +26,8 @@ pub const FILE_FLUSH: u32 = 0x0404;
 
 /// Get the table of contents of an on-demand disc (file ID, core address).
 pub const DISC_GET_TOC: u32 = 0x8400;
+/// Dreamcast TOCs, sessions and flat-file mapping (file ID, core address).
+pub const DISC_GET_GDROM_TABLE: u32 = 0x8401;
 
 // Status
 #[allow(unused)]
@@ -156,6 +158,7 @@ impl CoreManager {
             FILE_WRITE => Self::handle_file_write,
             FILE_FLUSH => Self::handle_file_flush,
             DISC_GET_TOC => Self::handle_disc_get_toc,
+            DISC_GET_GDROM_TABLE => Self::handle_disc_get_gdrom_table,
             _ => {
                 log::warn!("Unknown core request 0x{:04X}", command_id);
                 // Mark command as "done" and "error".

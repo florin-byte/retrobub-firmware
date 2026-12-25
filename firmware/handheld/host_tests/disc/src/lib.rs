@@ -1,4 +1,8 @@
 #[cfg(test)]
+#[path = "../../../src/core/dc_region.rs"]
+mod dc_region;
+
+#[cfg(test)]
 #[path = "../../../src/core/disc.rs"]
 mod disc;
 
@@ -601,4 +605,216 @@ mod chd_pairs {
             println!("{chd}: {} sectors as {cue}", lead_out - 150);
         }
     }
+}
+
+#[cfg(test)]
+mod gdrom_tests {
+    use super::{chd_work, disc::{DiscImage, CHD_SPARE, SECTOR_SIZE}};
+    use std::{fs, path::{Path, PathBuf}};
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/gd").join(name)
+    }
+
+    fn open(name: &str) -> DiscImage {
+        let mut image = DiscImage::open(&fixture(name)).unwrap();
+        if image.needs_chd_work() { image.lend_chd_work(chd_work()); }
+        image
+    }
+
+    fn sector(image: &mut DiscImage, fad: u32) -> Vec<u8> {
+        let mut data = vec![0xa5; SECTOR_SIZE];
+        let mut buffer = [0; SECTOR_SIZE];
+        let mut spare = vec![0; CHD_SPARE];
+        image.read_at_with((fad as u64 - 150) * SECTOR_SIZE as u64,
+            SECTOR_SIZE, &mut buffer, &mut spare, |at, bytes| {
+                data[at..at + bytes.len()].copy_from_slice(bytes);
+                Ok(())
+            }).unwrap();
+        data
+    }
+
+    fn check_info(image: &DiscImage, name: &str) {
+        let table = image.gdrom_table();
+        let reference = fs::read(fixture(name)).unwrap();
+        // Every information-block byte, including unused bytes, matches Python.
+        assert_eq!(&table[..0xffc], &reference[..0xffc]);
+        assert_eq!(&table[0x800..0x804], &[0; 4]);
+        assert_eq!(&table[0xffc..], &0x4443_0001u32.to_le_bytes());
+    }
+
+    #[test]
+    fn gdrom_cue_and_chd_layout_and_reference_table() {
+        for name in ["disc.cue", "disc.chd", "cooked.chd", "stored.cue", "stored.chd"] {
+            let mut image = open(name);
+            let stored = name.starts_with("stored");
+            check_info(&image, if stored { "stored.info" } else { "disc.info" });
+            assert_eq!(image.lead_out(), 45170);
+            let toc = image.toc();
+            let word = |n: usize| u32::from_le_bytes(toc[n * 4..n * 4 + 4].try_into().unwrap());
+            assert_eq!(word(8), 157); // track 2, its actual file (not CHD PAD)
+            assert_eq!(word(9), 161);
+            assert_eq!(word(12), 45150);
+            assert_eq!(word(18), 45161 + if stored { 3 } else { 0 });
+            for (file, first, count) in [(1, 150, 7), (2, 157, 5), (3, 45150, 11), (4, 45161, 9)] {
+                let expected = fs::read(fixture(&format!("t{file}.bin"))).unwrap();
+                for n in 0..count {
+                    let got = sector(&mut image, first + n);
+                    if name == "cooked.chd" && (file == 1 || file == 3) {
+                        // Cooked tracks regenerate EDC/ECC; check MSF, mode and payload.
+                        assert_eq!(&got[..2064], &expected[n as usize * SECTOR_SIZE..n as usize * SECTOR_SIZE + 2064], "{name} FAD {}", first + n);
+                    } else {
+                        assert_eq!(&got, &expected[n as usize * SECTOR_SIZE..(n as usize + 1) * SECTOR_SIZE], "{name} FAD {}", first + n);
+                    }
+                }
+            }
+            for fad in [162, 163, 32768, 45149, 45170] {
+                assert_eq!(sector(&mut image, fad), vec![0; SECTOR_SIZE], "{name} gap FAD {fad}");
+            }
+            // Explicit MSF and FAD-encoded payload at the two requested positions.
+            for (fad, msf) in [(150u32, [0x00, 0x02, 0x00, 1]), (45150, [0x10, 0x02, 0x00, 1])] {
+                let got = sector(&mut image, fad);
+                assert_eq!(&got[12..16], &msf);
+                assert_eq!(&got[16..32], &fad.to_le_bytes().repeat(4));
+            }
+        }
+    }
+
+    #[test]
+    fn gdrom_virtual_pregap_does_not_skip_chd_frames() {
+        let mut image = open("virtual.chd");
+        for fad in 45150..45153 {
+            assert_eq!(sector(&mut image, fad), vec![0; SECTOR_SIZE]);
+        }
+        assert_eq!(&sector(&mut image, 45153)[16..32], &45150u32.to_le_bytes().repeat(4));
+        assert_eq!(&sector(&mut image, 45163)[16..32], &45160u32.to_le_bytes().repeat(4));
+        let toc = image.toc();
+        assert_eq!(u32::from_le_bytes(toc[14 * 4..15 * 4].try_into().unwrap()), 45153);
+    }
+
+    #[test]
+    fn cd_dreamcast_table_matches_reference() {
+        let image = open("cd.cue");
+        check_info(&image, "cd.info");
+        assert_eq!(&image.gdrom_table()[0x400..0x403], &[0x10, 1, 2]);
+    }
+
+    /// GDROM_CHECK=<path.chd> cargo test ... inspect_gdrom -- --ignored --nocapture
+    /// Prints only track placement, two sector samples and words 0..263.
+    #[test]
+    #[ignore]
+    fn inspect_gdrom() {
+        let path = std::env::var_os("GDROM_CHECK").expect("GDROM_CHECK=<path.chd>");
+        let mut image = DiscImage::open(Path::new(&path)).unwrap();
+        if image.needs_chd_work() { image.lend_chd_work(chd_work()); }
+        let toc = image.toc();
+        let word = |n: usize| u32::from_le_bytes(toc[n * 4..n * 4 + 4].try_into().unwrap());
+        for i in 0..(word(0) & 0xff) as usize {
+            let base = 4 + 4 * i;
+            println!("track {} {} FAD {} sectors {}", i + 1,
+                if word(base + 3) >> 31 != 0 { "audio" } else { "data" },
+                word(base), word(base + 1) - word(base) + 1);
+        }
+        for fad in [150, 45150] {
+            let data = sector(&mut image, fad);
+            println!("FAD {fad} MSF {:02x?} data {:02x?}", &data[12..15], &data[16..32]);
+        }
+        for (i, bytes) in image.gdrom_table()[..264 * 4].chunks_exact(4).enumerate() {
+            println!("{i:03}: {:08x}", u32::from_le_bytes(bytes.try_into().unwrap()));
+        }
+    }
+}
+
+/// Tool, not a test: GD_IN=<disc image> GD_OUT=<dir> cargo test gd_extract -- --ignored
+/// Writes IP.BIN, the root directory's listing and the boot file of a GD-ROM.
+#[cfg(test)]
+#[test]
+#[ignore]
+fn gd_extract() {
+    use std::io::Write;
+    let input = std::env::var("GD_IN").unwrap();
+    let out = std::path::PathBuf::from(std::env::var("GD_OUT").unwrap());
+    let mut image = disc::DiscImage::open(std::path::Path::new(&input)).unwrap();
+    if image.needs_chd_work() {
+        image.lend_chd_work(chd_work());
+    }
+    let mut spare = vec![0u8; disc::CHD_SPARE];
+    let mut user = |image: &mut disc::DiscImage, extent: u32| -> Vec<u8> {
+        let mut s = [0u8; disc::SECTOR_SIZE];
+        image.read_sector_with(extent + 150, &mut s, &mut spare).unwrap();
+        s[16..16 + 2048].to_vec()
+    };
+    let mut ip = Vec::new();
+    for i in 0..16 {
+        ip.extend(user(&mut image, 45000 + i));
+    }
+    std::fs::write(out.join("IP.BIN"), &ip).unwrap();
+    let boot = String::from_utf8_lossy(&ip[0x60..0x70]).trim().to_string();
+    let pvd = user(&mut image, 45016);
+    assert_eq!(&pvd[1..6], b"CD001");
+    let root = u32::from_le_bytes(pvd[158..162].try_into().unwrap());
+    let root_len = u32::from_le_bytes(pvd[166..170].try_into().unwrap());
+    let mut dir = Vec::new();
+    for i in 0..root_len.div_ceil(2048) {
+        dir.extend(user(&mut image, root + i));
+    }
+    let mut list = std::fs::File::create(out.join("root.txt")).unwrap();
+    let mut at = 0;
+    while at < dir.len() {
+        let len = dir[at] as usize;
+        if len == 0 {
+            at = (at / 2048 + 1) * 2048;
+            continue;
+        }
+        let extent = u32::from_le_bytes(dir[at + 2..at + 6].try_into().unwrap());
+        let size = u32::from_le_bytes(dir[at + 10..at + 14].try_into().unwrap());
+        let flags = dir[at + 25];
+        let name = String::from_utf8_lossy(&dir[at + 33..at + 33 + dir[at + 32] as usize]).to_string();
+        writeln!(list, "{extent:8} {size:10} {flags:02x} {name}").unwrap();
+        let plain = name.split(';').next().unwrap();
+        if plain.eq_ignore_ascii_case(&boot) {
+            let mut data = Vec::new();
+            for i in 0..size.div_ceil(2048) {
+                data.extend(user(&mut image, extent + i));
+            }
+            data.truncate(size as usize);
+            std::fs::write(out.join("BOOT.BIN"), &data).unwrap();
+        }
+        at += len;
+    }
+}
+
+/// Tool, not a test: GD_A=<image> GD_B=<image> cargo test gd_compare -- --ignored
+/// The two images must give the same tables and the same sectors (a spread of them, and whole runs).
+#[cfg(test)]
+#[test]
+#[ignore]
+fn gd_compare() {
+    let open = |var: &str| {
+        let mut image = disc::DiscImage::open(std::path::Path::new(&std::env::var(var).unwrap())).unwrap();
+        if image.needs_chd_work() {
+            image.lend_chd_work(chd_work());
+        }
+        image
+    };
+    let (mut a, mut b) = (open("GD_A"), open("GD_B"));
+    println!("TOC equal: {}", a.toc() == b.toc());
+    assert_eq!(a.gdrom_table(), b.gdrom_table(), "GD-ROM table");
+    assert_eq!(a.lead_out(), b.lead_out(), "lead-out");
+    let end = a.lead_out();
+    println!("lead-out {end}");
+    let mut spare = vec![0u8; disc::CHD_SPARE];
+    let (mut sa, mut sb) = ([0u8; disc::SECTOR_SIZE], [0u8; disc::SECTOR_SIZE]);
+    let mut checked = 0u32;
+    let mut lbas: Vec<u32> = (0..end).step_by(97).collect();
+    for start in [150u32, 14500, 14700, 14864, 45150, 118000, 300000, end.saturating_sub(700)] {
+        lbas.extend(start..(start + 600).min(end));
+    }
+    for lba in lbas {
+        a.read_sector_with(lba, &mut sa, &mut spare).unwrap();
+        b.read_sector_with(lba, &mut sb, &mut spare).unwrap();
+        assert!(sa == sb, "sector {lba} differs");
+        checked += 1;
+    }
+    println!("{checked} sectors equal");
 }
