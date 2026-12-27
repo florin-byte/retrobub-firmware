@@ -7,5 +7,6 @@ publish = false
 [workspace]
 
 [dependencies]
+disc-codec = { path = "../../disc-codec" }
 log = "0.4"
 serde_json = "1"

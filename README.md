@@ -13,6 +13,8 @@ The ready-to-flash files are in the [releases](../../releases).
   disc's two tables of contents and its sectors; the console's region follows the disc.
 - **A core with a clock gets the local time**, the one the menu shows, not UTC. The Dreamcast BIOS compares the
   clock with the date it stored and asked for the date again when the clock was behind.
+- **CHD images read faster**: the disc decoders are built for speed and, on a long read, the next hunk is
+  decompressed on the second CPU core while the current one goes to the core.
 - The Dreamcast in the Easy menu and in the games index (`make_games_index.py`: folders `dreamcast` / `dc`).
 - For the Dreamcast core only, the firmware writes a small log next to the core's files, `dc_diag.txt`: the core's
   counters and the disc read times. It is there to find defects while the core is young.

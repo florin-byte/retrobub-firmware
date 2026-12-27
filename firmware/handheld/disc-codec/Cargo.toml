@@ -1,0 +1,12 @@
+[package]
+name = "disc-codec"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The disc decoders of the handheld (CHD codecs, sector ECC, CRC-16), built for speed"
+
+[lib]
+name = "disc_codec"
+
+# (a root of its own: the host tests use it without reading the firmware's manifest)
+[workspace]

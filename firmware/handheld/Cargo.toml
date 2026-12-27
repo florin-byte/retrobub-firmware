@@ -16,6 +16,10 @@ harness = false   # do not use the built in cargo test harness -> resolve rust-a
 opt-level = "s"
 trim-paths = "object"
 
+# The disc decoders (CHD codecs, sector ECC, CRC-16): the time of a disc read.
+[profile.release.package.disc-codec]
+opt-level = 3
+
 [profile.dev]
 debug = true    # Symbols are nice and they don't increase the size on Flash
 opt-level = "z"
@@ -55,6 +59,7 @@ embassy = [
 ]
 
 [dependencies]
+disc-codec = { path = "disc-codec" }
 log = { version = "0.4", default-features = false }
 esp-idf-svc = { version = "0.50.0", default-features = false }
 anyhow = "1.0.79"

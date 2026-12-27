@@ -97,17 +97,130 @@ pub struct ChdTrack {
     pub chd_frame: u32,
 }
 
-/// CRC-16/CCITT-FALSE, as MAME's `crc16_creator`.
-struct Crc16(u16);
-impl Crc16 {
-    fn new() -> Self {
-        Crc16(0xffff)
+use disc_codec::Crc16;
+
+/// GB-423 probe: where a hunk's time goes, in microseconds (running totals): the map entry, the card
+/// read, the sector data's codec, the subcode's inflate, the ECC made again, the CRC; then the hunks.
+/// Then the hunks a helper thread prepared, and the time the reading thread waited for it.
+/// Then the least stack a helper had left (bytes, 0: none ran), and the long reads that got no helper.
+pub static PROBE_US: [std::sync::atomic::AtomicU32; 11] = [const { std::sync::atomic::AtomicU32::new(0) }; 11];
+
+fn probe(i: usize, since: std::time::Instant) {
+    PROBE_US[i].fetch_add(since.elapsed().as_micros() as u32, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// What the first half of a hunk's load leaves for the second: the frames whose sync and ECC are
+/// to be made again, and the CRC to check.
+#[derive(Clone, Copy)]
+struct Staged {
+    ecc: u8,
+    crc: Option<u16>,
+}
+
+/// The buffers of a read call, for its helper thread.
+struct AheadBuffers {
+    chd: *mut Chd,
+    compressed: *mut [u8],
+    cache: *mut [u8],
+    first: *mut [u8],
+    second: *mut [u8],
+}
+
+/// What a read call shares with its helper thread (GB-423): the helper reads and decodes the next
+/// hunk into the same work pieces while the caller still sends the sectors of the current one.
+/// The cache piece is shared by position: the caller says how many of its bytes it is done with
+/// (`released`) and the decoder writes no further than that. While a hunk is being prepared the
+/// caller touches nothing of the CHD but the cache bytes it has not released.
+pub struct Ahead {
+    /// The hunk to prepare, plus one; 0: none.
+    job: std::sync::atomic::AtomicU32,
+    busy: std::sync::atomic::AtomicBool,
+    quit: std::sync::atomic::AtomicBool,
+    released: std::sync::atomic::AtomicUsize,
+    helper: std::sync::OnceLock<std::thread::Thread>,
+    buffers: std::cell::UnsafeCell<Option<AheadBuffers>>,
+    result: std::cell::UnsafeCell<Option<Result<Staged, String>>>,
+}
+
+// SAFETY: `buffers` is written by the caller before it posts a job and read by the helper after it
+// takes the job; `result` is written by the helper before it clears `busy` and read by the caller
+// after it sees `busy` clear.
+unsafe impl Sync for Ahead {}
+// SAFETY: the raw pointers in `buffers` are only used as `Sync` describes.
+unsafe impl Send for Ahead {}
+
+impl Ahead {
+    pub fn new() -> Self {
+        use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize};
+        Ahead {
+            job: AtomicU32::new(0),
+            busy: AtomicBool::new(false),
+            quit: AtomicBool::new(false),
+            released: AtomicUsize::new(0),
+            helper: std::sync::OnceLock::new(),
+            buffers: std::cell::UnsafeCell::new(None),
+            result: std::cell::UnsafeCell::new(None),
+        }
     }
-    fn update(&mut self, data: &[u8]) {
-        for &b in data {
-            let mut x = (self.0 >> 8) as u8 ^ b;
-            x ^= x >> 4;
-            self.0 = (self.0 << 8) ^ ((x as u16) << 12) ^ ((x as u16) << 5) ^ (x as u16);
+
+    /// The helper thread's body: prepare the hunks posted until [`Ahead::stop`].
+    pub fn run(&self) {
+        use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
+        let _ = self.helper.set(std::thread::current());
+        loop {
+            if self.quit.load(Acquire) {
+                return;
+            }
+            let job = self.job.swap(0, AcqRel);
+            if job == 0 {
+                std::thread::park();
+                continue;
+            }
+            // SAFETY: see `Sync`; the pointers are the caller's buffers, which it leaves alone
+            // (but for the cache bytes it has not released) until `busy` clears.
+            let result = unsafe {
+                let b = (*self.buffers.get()).as_ref().unwrap();
+                (*b.chd).stage_read(job - 1, &mut *b.compressed, &mut *b.cache, &mut *b.first, &mut *b.second,
+                    &mut |need| self.wait_released(need))
+            };
+            unsafe { *self.result.get() = Some(result) };
+            #[cfg(target_os = "espidf")]
+            {
+                // SAFETY: the calling task's own high-water mark.
+                let left = unsafe { esp_idf_svc::sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()) } as u32;
+                let least = PROBE_US[9].load(std::sync::atomic::Ordering::Relaxed);
+                if least == 0 || left < least {
+                    PROBE_US[9].store(left, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            self.busy.store(false, Release);
+        }
+    }
+
+    /// Wait until the caller is done with `need` bytes of the cache piece.
+    fn wait_released(&self, need: usize) -> usize {
+        let mut spins = 0u32;
+        loop {
+            let released = self.released.load(std::sync::atomic::Ordering::Acquire);
+            if released >= need {
+                return released;
+            }
+            spins = spins.wrapping_add(1);
+            if spins % 64 == 0 {
+                std::thread::yield_now();
+            } else {
+                std::hint::spin_loop();
+            }
+        }
+    }
+
+    /// End the helper thread. No hunk may be in preparation ([`Chd::ahead_finish`]).
+    pub fn stop(&self) {
+        use std::sync::atomic::Ordering::Release;
+        self.released.store(usize::MAX, Release);
+        self.quit.store(true, Release);
+        if let Some(helper) = self.helper.get() {
+            helper.unpark();
         }
     }
 }
@@ -372,6 +485,10 @@ pub struct Chd {
     map: Map,
     /// The hunk held in the caller's first work piece (audio big-endian).
     cached: Option<u32>,
+    /// The hunk a helper thread is preparing over the cached one ([`Ahead`]), and the bytes of
+    /// the cache piece released to it.
+    pending: Option<u32>,
+    given: usize,
     pub tracks: Vec<ChdTrack>,
     pub gdrom: bool,
 }
@@ -478,6 +595,8 @@ impl Chd {
             codecs,
             map,
             cached: None,
+            pending: None,
+            given: 0,
             tracks,
             gdrom,
         });
@@ -726,6 +845,22 @@ impl Chd {
         compressed: &mut [u8],
         work: &mut Work<'_>,
     ) -> Result<(), String> {
+        self.read_frame_ahead(frame, 0, out, compressed, work, None)
+    }
+
+    /// [`Chd::read_frame_parts`] in a call that reads `more` frames after this one, with the
+    /// call's helper thread: when the call goes on into the next hunk, the helper prepares it
+    /// while the caller sends this hunk's frames. The buffers must be the same for the whole
+    /// call, and the call ends with [`Chd::ahead_finish`].
+    pub fn read_frame_ahead(
+        &mut self,
+        frame: u32,
+        more: u32,
+        out: &mut [u8],
+        compressed: &mut [u8],
+        work: &mut Work<'_>,
+        ahead: Option<&Ahead>,
+    ) -> Result<(), String> {
         if compressed.len() < self.hunk_bytes as usize
             || work.iter().zip(WORK_PIECES).any(|(w, need)| w.len() < need / 4)
         {
@@ -742,18 +877,93 @@ impl Chd {
             out.fill(0);
             return Ok(());
         }
+        let at = (frame % frames) as usize * SECTOR_DATA;
+        if self.pending.is_some() && !(self.cached == Some(hunk) && at >= self.given) {
+            // Not a frame the helper has left alone: take what it prepared.
+            let Some(ahead) = ahead else { return Err("a hunk is in preparation".into()) };
+            self.collect(ahead, cache, second);
+        }
         if self.cached != Some(hunk) {
             self.cached = None;
             self.load_hunk(hunk, compressed, cache, first, second).map_err(|e| format!("hunk {hunk}: {e}"))?;
             self.cached = Some(hunk);
         }
-        let at = (frame % frames) as usize * SECTOR_DATA;
-        out.copy_from_slice(&cache[at..at + SECTOR_DATA]);
+        // (through a pointer: a helper may be writing the bytes before `at`)
+        // SAFETY: `at + SECTOR_DATA <= cache.len()`, and `out` holds SECTOR_DATA bytes.
+        unsafe { std::ptr::copy_nonoverlapping(cache.as_ptr().add(at), out.as_mut_ptr(), SECTOR_DATA) };
+        let Some(ahead) = ahead else { return Ok(()) };
+        use std::sync::atomic::Ordering::Release;
+        if self.pending.is_some() {
+            self.given = at + SECTOR_DATA;
+            ahead.released.store(self.given, Release);
+        } else if frame as u64 + more as u64 >= (hunk as u64 + 1) * frames as u64 && hunk + 1 < self.hunk_count {
+            self.given = at + SECTOR_DATA;
+            ahead.released.store(self.given, Release);
+            // SAFETY: no job is posted (`pending` is none), so the helper reads neither cell.
+            unsafe {
+                *ahead.buffers.get() = Some(AheadBuffers { chd: self, compressed, cache, first, second });
+                *ahead.result.get() = None;
+            }
+            ahead.busy.store(true, Release);
+            ahead.job.store(hunk + 2, Release);
+            self.pending = Some(hunk + 1);
+            if let Some(helper) = ahead.helper.get() {
+                helper.unpark();
+            }
+        }
         Ok(())
     }
 
+    /// Let the helper finish the hunk it is preparing and make it the cached one (none if it
+    /// failed: the hunk is then loaded again by the caller, which reports the error).
+    fn collect(&mut self, ahead: &Ahead, cache: &mut [u8], second: &mut [u8]) {
+        use std::sync::atomic::Ordering::{Acquire, Release};
+        let Some(hunk) = self.pending.take() else { return };
+        let t = std::time::Instant::now();
+        ahead.released.store(usize::MAX, Release);
+        let mut spins = 0u32;
+        while ahead.busy.load(Acquire) {
+            spins = spins.wrapping_add(1);
+            if spins % 64 == 0 {
+                std::thread::yield_now();
+            } else {
+                std::hint::spin_loop();
+            }
+        }
+        probe(8, t);
+        self.cached = None;
+        self.given = 0;
+        // SAFETY: `busy` is clear, so the helper has written `result` and is done with the buffers.
+        let staged = unsafe { (*ahead.result.get()).take() };
+        if let Some(Ok(staged)) = staged {
+            if self.stage_check(staged, cache, second).is_ok() {
+                self.cached = Some(hunk);
+                PROBE_US[7].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// End a call that used [`Chd::read_frame_ahead`] with a helper: nothing is left in
+    /// preparation, and the buffers are the caller's again.
+    pub fn ahead_finish(&mut self, work: &mut Work<'_>, ahead: &Ahead) {
+        if self.pending.is_some() {
+            let [cache, _, second] = work.each_mut().map(|w| word_bytes(w));
+            let frames = self.frames();
+            self.collect(ahead, &mut cache[..frames * SECTOR_DATA], second);
+        }
+    }
+
     fn load_hunk(&mut self, hunk: u32, compressed: &mut [u8], cache: &mut [u8], first: &mut [u8], second: &mut [u8]) -> Result<(), String> {
+        let staged = self.stage_read(hunk, compressed, cache, first, second, &mut |_| usize::MAX)?;
+        self.stage_check(staged, cache, second)
+    }
+
+    /// The first half of a hunk's load: its map entry, the card read and the decoders. `gate`
+    /// as in [`chd_codec::lzma_gated`], for the cache piece.
+    fn stage_read(&mut self, hunk: u32, compressed: &mut [u8], cache: &mut [u8], first: &mut [u8], second: &mut [u8],
+        gate: &mut dyn FnMut(usize) -> usize) -> Result<Staged, String> {
         let hunk_bytes = self.hunk_bytes as usize;
+        let t = std::time::Instant::now();
         let mut e = self.entry(hunk)?;
         // Follow self references to the original hunk.
         let mut hops = 0;
@@ -764,6 +974,9 @@ impl Chd {
             }
             e = self.entry(e.offset as u32)?;
         }
+        probe(0, t);
+        PROBE_US[6].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut ecc = 0u8;
         match e.kind {
             COMPRESSION_NONE => {
                 let raw = &mut compressed[..hunk_bytes];
@@ -772,6 +985,7 @@ impl Chd {
                 } else {
                     self.read_at(e.offset, raw)?;
                 }
+                gate(cache.len());
                 for f in 0..self.frames() {
                     let frame = &raw[f * FRAME_SIZE..(f + 1) * FRAME_SIZE];
                     cache[f * SECTOR_DATA..(f + 1) * SECTOR_DATA].copy_from_slice(&frame[..SECTOR_DATA]);
@@ -783,20 +997,38 @@ impl Chd {
                 if len > hunk_bytes {
                     return Err(format!("compressed length {len}"));
                 }
+                let t = std::time::Instant::now();
                 self.read_at(e.offset, &mut compressed[..len])?;
+                probe(1, t);
                 let codec = self.codecs[e.kind as usize];
-                self.decompress(codec, &compressed[..len], cache, first, second)
+                ecc = self.decompress(codec, &compressed[..len], cache, first, second, gate)
                     .map_err(|err| format!("{}: {err}", codec_name(codec)))?;
             }
             other => return Err(format!("map entry type {other}")),
         }
-        if self.codecs[0] != CODEC_NONE {
+        Ok(Staged { ecc, crc: (self.codecs[0] != CODEC_NONE).then_some(e.crc) })
+    }
+
+    /// The second half of a hunk's load: the sync and ECC the codec dropped, and the CRC.
+    fn stage_check(&self, staged: Staged, cache: &mut [u8], second: &[u8]) -> Result<(), String> {
+        let t = std::time::Instant::now();
+        for f in 0..self.frames() {
+            if staged.ecc & (1 << f) != 0 {
+                let sector = &mut cache[f * SECTOR_DATA..(f + 1) * SECTOR_DATA];
+                sector[..12].copy_from_slice(&SYNC);
+                super::disc::ecc_generate(sector.try_into().unwrap());
+            }
+        }
+        probe(4, t);
+        if let Some(expected) = staged.crc {
+            let t = std::time::Instant::now();
             let mut crc = Crc16::new();
             for f in 0..self.frames() {
                 crc.update(&cache[f * SECTOR_DATA..(f + 1) * SECTOR_DATA]);
                 crc.update(&second[f * SUBCODE_DATA..(f + 1) * SUBCODE_DATA]);
             }
-            if crc.0 != e.crc {
+            probe(5, t);
+            if crc.0 != expected {
                 return Err("CRC mismatch".into());
             }
         }
@@ -810,17 +1042,25 @@ impl Chd {
             .map_err(|e| format!("read at {offset}: {e}"))
     }
 
-    /// Decode sector data first, then reuse the second decoder piece for subcode.
-    fn decompress(&self, codec: u32, src: &[u8], cache: &mut [u8], first: &mut [u8], second: &mut [u8]) -> Result<(), String> {
+    /// Decode sector data first, then reuse the second decoder piece for subcode. Gives the
+    /// frames whose sync and ECC were dropped (a bit each). `gate`: see [`Chd::stage_read`].
+    fn decompress(&self, codec: u32, src: &[u8], cache: &mut [u8], first: &mut [u8], second: &mut [u8],
+        gate: &mut dyn FnMut(usize) -> usize) -> Result<u8, String> {
         let frames = self.frames();
         match codec {
             CODEC_CD_FLAC => {
+                gate(cache.len());
                 // SAFETY: word-aligned storage, any bit pattern is a valid i32.
                 let (_, left, _) = unsafe { first.align_to_mut::<i32>() };
                 let (_, right, _) = unsafe { second.align_to_mut::<i32>() };
+                let t = std::time::Instant::now();
                 let consumed = chd_codec::flac(src, cache, left, right)?;
+                probe(2, t);
                 // (the samples are in `cache` by now: the first piece is free for the tables)
-                chd_codec::inflate(&src[consumed..], &mut second[..frames * SUBCODE_DATA], chd_codec::InflateWork::in_space(first)?)
+                let t = std::time::Instant::now();
+                chd_codec::inflate(&src[consumed..], &mut second[..frames * SUBCODE_DATA], chd_codec::InflateWork::in_space(first)?)?;
+                probe(3, t);
+                Ok(0)
             }
             _ => {
                 // cdlz, cdzl: a bitmap of the frames whose sync and ECC
@@ -839,27 +1079,25 @@ impl Chd {
                 }
                 let base = &src[header..header + base_len];
                 let sub = &src[header + base_len..];
+                let t = std::time::Instant::now();
                 if codec == CODEC_CD_LZMA {
-                    chd_codec::lzma(base, cache, lzma_probs(first), lzma_probs(second))?;
+                    chd_codec::lzma_gated(base, cache, lzma_probs(first), lzma_probs(second), gate)?;
                 } else {
+                    gate(cache.len());
                     chd_codec::inflate(base, cache, chd_codec::InflateWork::in_space(first)?)?;
                 }
+                probe(2, t);
                 // (LZMA is done with the first piece by now)
+                let t = std::time::Instant::now();
                 chd_codec::inflate(sub, &mut second[..frames * SUBCODE_DATA], chd_codec::InflateWork::in_space(first)?)?;
-                for f in 0..frames {
-                    if src[f / 8] & (1 << (f % 8)) != 0 {
-                        let sector = &mut cache[f * SECTOR_DATA..(f + 1) * SECTOR_DATA];
-                        sector[..12].copy_from_slice(&SYNC);
-                        super::disc::ecc_generate(sector.try_into().unwrap());
-                    }
-                }
-                Ok(())
+                probe(3, t);
+                // (MAX_HUNK_FRAMES is 8: one byte of bitmap)
+                Ok(src[0])
             }
         }
     }
 }
 
-/// The LZMA decoder's probabilities, in the decoder's work space.
 fn lzma_probs(decoder: &mut [u8]) -> &mut [u16] {
     // SAFETY: any bit pattern is a valid u16.
     let (_, probs, _) = unsafe { decoder.align_to_mut::<u16>() };

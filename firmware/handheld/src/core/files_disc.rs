@@ -37,14 +37,39 @@ static DISC_MAX_US: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32:
 pub(super) fn disc_stats() -> String {
     use std::sync::atomic::Ordering::Relaxed;
     format!(
-        "fw_calls={} fw_bytes={} fw_read_ms={} fw_spi_ms={} fw_max_ms={} fw_log_ms={}",
+        "fw_calls={} fw_bytes={} fw_read_ms={} fw_spi_ms={} fw_max_ms={} fw_log_ms={} chd_map={} chd_card={} chd_codec={} chd_sub={} chd_ecc={} chd_crc={} chd_hunks={} chd_ahead={} chd_wait={} chd_stack={} chd_nohelper={} heap={} heap_blk={}",
         DISC_CALLS.load(Relaxed),
         DISC_BYTES.load(Relaxed),
         DISC_READ_US.load(Relaxed) / 1000,
         DISC_SPI_US.load(Relaxed) / 1000,
         DISC_MAX_US.swap(0, Relaxed) / 1000,
         super::DC_PROBE_WRITE_US.load(Relaxed) / 1000,
+        super::chd::PROBE_US[0].load(Relaxed) / 1000,
+        super::chd::PROBE_US[1].load(Relaxed) / 1000,
+        super::chd::PROBE_US[2].load(Relaxed) / 1000,
+        super::chd::PROBE_US[3].load(Relaxed) / 1000,
+        super::chd::PROBE_US[4].load(Relaxed) / 1000,
+        super::chd::PROBE_US[5].load(Relaxed) / 1000,
+        super::chd::PROBE_US[6].load(Relaxed),
+        super::chd::PROBE_US[7].load(Relaxed),
+        super::chd::PROBE_US[8].load(Relaxed) / 1000,
+        super::chd::PROBE_US[9].load(Relaxed),
+        super::chd::PROBE_US[10].load(Relaxed),
+        heap_now().0,
+        heap_now().1,
     )
+}
+
+/// Free heap and its largest free block, in bytes (0 on a PC).
+fn heap_now() -> (u32, u32) {
+    #[cfg(target_os = "espidf")]
+    {
+        use esp_idf_svc::sys::{heap_caps_get_free_size, heap_caps_get_largest_free_block, MALLOC_CAP_DEFAULT};
+        // SAFETY: plain queries of the heap.
+        unsafe { (heap_caps_get_free_size(MALLOC_CAP_DEFAULT) as u32, heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT) as u32) }
+    }
+    #[cfg(not(target_os = "espidf"))]
+    (0, 0)
 }
 
 /// What [`CoreManager::open_image`] says when the heap has no room for a CHD's work space.

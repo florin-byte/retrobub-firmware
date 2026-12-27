@@ -24,6 +24,50 @@ mod diag_log;
 mod rtc;
 
 #[cfg(test)]
+/// Held by a test that turns the helper thread of long CHD reads off, and by the tests that need it on.
+static HELPER_SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// GB-423: a long read, whose next hunk a helper thread prepares, gives the bytes the sectors
+/// read one at a time give; so does a read that goes back, and one after a short read.
+#[test]
+fn long_chd_reads_match_single_sectors() {
+    use disc::{DiscImage, SECTOR_SIZE};
+    let _serial = HELPER_SWITCH.lock().unwrap();
+    for name in ["a-default.chd", "a-lz.chd", "a-zl.chd", "a-fl.chd", "a-none.chd"] {
+        let mut single = DiscImage::open(&chd_fixture(name)).unwrap();
+        single.lend_chd_work(chd_work());
+        let mut long = DiscImage::open(&chd_fixture(name)).unwrap();
+        long.lend_chd_work(chd_work());
+        let mut spare = vec![0; disc::CHD_SPARE];
+        let mut spare2 = vec![0; disc::CHD_SPARE];
+        let mut sector = [0u8; SECTOR_SIZE];
+        let mut one = [0u8; SECTOR_SIZE];
+        let before = chd::PROBE_US[7].load(std::sync::atomic::Ordering::Relaxed);
+        for (first, count, skew) in [(0u64, 28usize, 0usize), (28, 28, 0), (56, 200, 0), (3, 61, 13), (40, 9, 2351), (300, 1202, 0), (7, 8, 0), (1490, 40, 5)] {
+            let offset = first * SECTOR_SIZE as u64 + skew as u64;
+            let length = count * SECTOR_SIZE;
+            let mut got = vec![0u8; length];
+            long.read_at_with(offset, length, &mut sector, &mut spare, |at, bytes| {
+                got[at..at + bytes.len()].copy_from_slice(bytes);
+                Ok(())
+            }).unwrap();
+            let mut want = Vec::with_capacity(length + SECTOR_SIZE);
+            for s in 0..=count as u64 {
+                single.read_sector_with(150 + (first + s) as u32, &mut one, &mut spare2).unwrap();
+                want.extend_from_slice(&one);
+            }
+            assert!(got == want[skew..skew + length], "{name}: {count} sectors from {first} + {skew}");
+            // and a single sector after the long read, from the hunk it left cached or another
+            long.read_sector_with(150 + first as u32, &mut sector, &mut spare).unwrap();
+            single.read_sector_with(150 + first as u32, &mut one, &mut spare2).unwrap();
+            assert!(sector == one, "{name}: sector {first} after the long read");
+        }
+        let ahead = chd::PROBE_US[7].load(std::sync::atomic::Ordering::Relaxed) - before;
+        assert!(ahead > 100, "{name}: the helper prepared {ahead} hunks");
+    }
+}
+
+#[cfg(test)]
 fn chd_work() -> disc::ChdWork {
     chd::WORK_PIECES.map(|bytes| Box::leak(vec![0u32; bytes / 4].into_boxed_slice()) as &mut [u32])
 }
@@ -350,11 +394,15 @@ mod allocations {
             let mut image = DiscImage::open(&super::chd_fixture(name)).unwrap();
             image.lend_chd_work(super::chd_work());
             let mut spare = vec![0; super::disc::CHD_SPARE];
-            // Count from the first read, including decoder and map use.
+            // Count from the first read, including decoder and map use. (Without the helper
+            // thread of long reads: starting a thread allocates its stack.)
+            let _serial = super::HELPER_SWITCH.lock().unwrap();
+            super::disc::CHD_HELPER.store(false, std::sync::atomic::Ordering::Relaxed);
             COUNT.with(|n| n.set(Some(0)));
             let result = image.read_at_with(13, 1502 * SECTOR_SIZE, &mut sector, &mut spare, |_, _| Ok(()));
             let backwards = image.read_sector_with(150, &mut sector, &mut spare);
             let allocations = COUNT.with(|n| n.replace(None).unwrap());
+            super::disc::CHD_HELPER.store(true, std::sync::atomic::Ordering::Relaxed);
             result.unwrap();
             backwards.unwrap();
             assert_eq!(allocations, 0, "{name}");

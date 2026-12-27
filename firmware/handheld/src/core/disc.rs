@@ -151,6 +151,11 @@ impl ImageFile {
 
 /// The space a CHD read is lent for the compressed hunk (word-aligned, for
 /// the SD card's DMA).
+/// A CHD read longer than this gets a helper thread (a hunk of 8 sectors), with this much stack.
+const AHEAD_FROM: usize = 8 * SECTOR_SIZE;
+const AHEAD_STACK: usize = 8192;
+/// Whether long CHD reads get the helper thread.
+pub static CHD_HELPER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub const CHD_SPARE: usize = super::chd::MAX_HUNK_FRAMES as usize * super::chd::FRAME_SIZE;
 
 /// Work pieces owned by the caller and lent while reading a CHD.
@@ -173,6 +178,38 @@ pub struct DiscImage {
     lead_out: u32,
     /// First track in the high-density area; absent for a CD.
     hd_track: Option<u8>,
+    /// The CHD helper thread, started once at the first long read; `Some(None)`: it could not
+    /// be started and the image reads without it.
+    helper: Option<Option<Helper>>,
+}
+
+/// One helper thread for the life of the image: nothing is allocated per read (GB-423; a thread
+/// per read ran the console out of memory after about a hundred reads).
+struct Helper {
+    ahead: std::sync::Arc<super::chd::Ahead>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Helper {
+    fn start() -> Option<Self> {
+        let ahead = std::sync::Arc::new(super::chd::Ahead::new());
+        let theirs = ahead.clone();
+        let thread = std::thread::Builder::new()
+            .name("chd".into())
+            .stack_size(AHEAD_STACK)
+            .spawn(move || theirs.run())
+            .ok()?;
+        Some(Helper { ahead, thread: Some(thread) })
+    }
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        self.ahead.stop();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 /// Minutes, seconds and frames of an absolute LBA, in BCD: `0x00MMSSFF`.
@@ -185,22 +222,6 @@ fn msf_bcd(lba: u32) -> u32 {
     let frames = lba % 75;
     (bcd(minutes) << 16) | (bcd(seconds) << 8) | bcd(frames)
 }
-
-/// GF(2^8) tables for the ECC (x^8 + x^4 + x^3 + x^2 + 1): multiplication by
-/// x, and its inverse applied to `a ^ (a * x)`.
-const fn ecc_tables() -> ([u8; 256], [u8; 256]) {
-    let mut f = [0u8; 256];
-    let mut b = [0u8; 256];
-    let mut i = 0;
-    while i < 256 {
-        let j = ((i << 1) ^ if i & 0x80 != 0 { 0x11d } else { 0 }) & 0xff;
-        f[i] = j as u8;
-        b[i ^ j] = i as u8;
-        i += 1;
-    }
-    (f, b)
-}
-static ECC: ([u8; 256], [u8; 256]) = ecc_tables();
 
 /// The EDC's CRC table (polynomial 0xD8018001, reflected).
 const fn edc_table() -> [u32; 256] {
@@ -220,29 +241,6 @@ const fn edc_table() -> [u32; 256] {
 }
 static EDC: [u32; 256] = edc_table();
 
-/// P (86, 24, 2, 86) or Q (52, 43, 86, 88) parity of a sector from its
-/// header on (`src`), into `out` (twice `major_count` bytes).
-fn ecc_block(src: &[u8], major_count: usize, minor_count: usize, major_mult: usize, minor_inc: usize, out: &mut [u8]) {
-    let size = major_count * minor_count;
-    for major in 0..major_count {
-        let mut index = (major >> 1) * major_mult + (major & 1);
-        let (mut a, mut b) = (0u8, 0u8);
-        for _ in 0..minor_count {
-            let t = src[index];
-            index += minor_inc;
-            if index >= size {
-                index -= size;
-            }
-            a ^= t;
-            b ^= t;
-            a = ECC.0[a as usize];
-        }
-        a = ECC.1[(ECC.0[a as usize] ^ b) as usize];
-        out[major] = a;
-        out[major + major_count] = a ^ b;
-    }
-}
-
 /// Make the raw MODE1 sector at absolute LBA `lba` around the 2048 bytes of
 /// user data at 16..2064 of `sector`: the sync pattern, the header (the
 /// sector's MSF address, mode 1), the EDC and the P and Q ECC (ECMA-130), as
@@ -261,12 +259,7 @@ fn mode1_frame(lba: u32, sector: &mut [u8; SECTOR_SIZE]) {
 
 /// The P and Q ECC of a sector (over its header and data, 12..2076).
 pub(super) fn ecc_generate(sector: &mut [u8; SECTOR_SIZE]) {
-    let mut p = [0u8; 172];
-    ecc_block(&sector[12..], 86, 24, 2, 86, &mut p);
-    sector[2076..2248].copy_from_slice(&p);
-    let mut q = [0u8; 104];
-    ecc_block(&sector[12..], 52, 43, 86, 88, &mut q);
-    sector[2248..].copy_from_slice(&q);
+    disc_codec::ecc_generate(sector)
 }
 
 /// `mm:ss:ff` in sectors.
@@ -337,6 +330,8 @@ fn finish_track(
 
 impl Drop for DiscImage {
     fn drop(&mut self) {
+        // The helper uses the work pieces: it ends before they go back.
+        self.helper = None;
         if let (Some(work), Some(back)) = (self.work.take(), self.back) {
             back(work);
         }
@@ -391,6 +386,7 @@ impl DiscImage {
                 tracks: vec![track],
                 lead_out: FIRST_LBA + sectors,
                 hd_track: None,
+                helper: None,
             })
         }
     }
@@ -580,7 +576,7 @@ impl DiscImage {
         }
         last.end = lead_out - 1;
 
-        Ok(DiscImage { files, chd: None, work: None, back: None, first: None, other: None, tracks, lead_out, hd_track })
+        Ok(DiscImage { files, chd: None, work: None, back: None, first: None, other: None, tracks, lead_out, hd_track, helper: None })
     }
 
     /// Open a CHD. As in MAME (`cdrom_file`), a track's pregap is either in
@@ -621,7 +617,7 @@ impl DiscImage {
             lba = end + 1 + t.pad;
         }
         let hd_track = chd.gdrom.then_some(3);
-        Ok(DiscImage { files, chd: Some(chd), work: None, back: None, first: None, other: None, tracks, lead_out: lba, hd_track })
+        Ok(DiscImage { files, chd: Some(chd), work: None, back: None, first: None, other: None, tracks, lead_out: lba, hd_track, helper: None })
     }
 
     /// Whether this CHD still needs the caller's work pieces.
@@ -765,6 +761,27 @@ impl DiscImage {
         if offset.checked_add(length as u64).is_none() {
             return Err(std::io::ErrorKind::InvalidInput.into());
         }
+        // A CHD read of more than a hunk: a helper thread prepares the next hunk while this one
+        // sends the current hunk's sectors (GB-423). Without the thread (no memory for its stack)
+        // the read goes on as before.
+        if self.chd.is_none() || self.work.is_none() || length <= AHEAD_FROM
+            || !CHD_HELPER.load(std::sync::atomic::Ordering::Relaxed) {
+            return self.read_loop(offset, length, sector, spare, &mut write, None);
+        }
+        let helper = self.helper.get_or_insert_with(Helper::start);
+        let Some(ahead) = helper.as_ref().map(|h| h.ahead.clone()) else {
+            super::chd::PROBE_US[10].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return self.read_loop(offset, length, sector, spare, &mut write, None);
+        };
+        let result = self.read_loop(offset, length, sector, spare, &mut write, Some(&ahead));
+        if let (Some(chd), Some(work)) = (&mut self.chd, &mut self.work) {
+            chd.ahead_finish(&mut work.each_mut().map(|w| &mut **w), &ahead);
+        }
+        result
+    }
+
+    fn read_loop(&mut self, offset: u64, length: usize, sector: &mut [u8; SECTOR_SIZE], spare: &mut [u8],
+        write: &mut dyn FnMut(usize, &[u8]) -> std::io::Result<()>, ahead: Option<&super::chd::Ahead>) -> std::io::Result<()> {
         let mut transferred = 0;
         while transferred < length {
             let pos = offset + transferred as u64;
@@ -774,7 +791,8 @@ impl DiscImage {
             if lba > u32::MAX as u64 {
                 sector.fill(0);
             } else {
-                self.read_sector_with(lba as u32, sector, spare)?;
+                let more = (length - transferred - n).div_ceil(SECTOR_SIZE) as u32;
+                self.read_sector_ahead(lba as u32, sector, spare, more, ahead)?;
             }
             write(transferred, &sector[within..within + n])?;
             transferred += n;
@@ -792,6 +810,13 @@ impl DiscImage {
 
     /// [`DiscImage::read_sector`] with the `spare` of [`DiscImage::read_at_with`].
     pub fn read_sector_with(&mut self, lba: u32, buffer: &mut [u8; SECTOR_SIZE], spare: &mut [u8]) -> std::io::Result<()> {
+        self.read_sector_ahead(lba, buffer, spare, 0, None)
+    }
+
+    /// [`DiscImage::read_sector_with`] in a call that reads `more` sectors after this one, with
+    /// the call's helper thread, if it has one ([`super::chd::Chd::read_frame_ahead`]).
+    fn read_sector_ahead(&mut self, lba: u32, buffer: &mut [u8; SECTOR_SIZE], spare: &mut [u8],
+        more: u32, ahead: Option<&super::chd::Ahead>) -> std::io::Result<()> {
         let track = self.tracks.iter().find(|t| lba >= t.start && lba <= t.end);
         let Some(track) = track.filter(|t| lba >= t.data_start && t.data_end.map_or(true, |end| lba <= end)) else {
             buffer.fill(0);
@@ -804,7 +829,7 @@ impl DiscImage {
             let work = self.work.as_mut().ok_or_else(|| {
                 std::io::Error::new(std::io::ErrorKind::InvalidInput, "CHD work pieces have not been lent")
             })?;
-            chd.read_frame_parts(sector as u32, buffer, spare, work)
+            chd.read_frame_ahead(sector as u32, more, buffer, spare, &mut work.each_mut().map(|w| &mut **w), ahead)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
             if cooked {
                 buffer.copy_within(0..COOKED_SIZE, 16);
