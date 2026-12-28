@@ -138,6 +138,7 @@ pub fn start() {
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
+                crate::core::dc_probe_poll();
                 if last_link_poll.elapsed() >= std::time::Duration::from_millis(500) {
                     last_link_poll = std::time::Instant::now();
                     crate::link::poll();

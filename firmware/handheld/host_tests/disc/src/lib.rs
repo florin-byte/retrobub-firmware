@@ -354,6 +354,13 @@ mod allocations {
     use std::{alloc::{GlobalAlloc, Layout, System}, cell::Cell};
     thread_local! {
         static COUNT: Cell<Option<usize>> = const { Cell::new(None) };
+        /// The largest single request while it is `Some`.
+        static LARGEST: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+    fn size(bytes: usize) {
+        LARGEST.with(|l| {
+            if let Some(n) = l.get() { l.set(Some(n.max(bytes))); }
+        });
     }
     struct Counting;
     #[global_allocator]
@@ -366,6 +373,7 @@ mod allocations {
     unsafe impl GlobalAlloc for Counting {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             record();
+            size(layout.size());
             System.alloc(layout)
         }
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
@@ -373,6 +381,7 @@ mod allocations {
         }
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
             record();
+            self::size(size);
             System.realloc(ptr, layout, size)
         }
     }
@@ -409,6 +418,22 @@ mod allocations {
         }
     }
 
+    /// Real CHDs (`DISC_REAL_CHDS`): opening one asks the heap for no piece over 4 KB
+    /// (a console that has run a few cores has ~12 KB in one piece).
+    #[test]
+    #[ignore]
+    fn opening_a_chd_takes_small_pieces() {
+        let list = std::env::var("DISC_REAL_CHDS").expect("DISC_REAL_CHDS");
+        for path in list.split('|').filter(|p| !p.is_empty()) {
+            LARGEST.with(|l| l.set(Some(0)));
+            let image = super::disc::DiscImage::open(std::path::Path::new(path));
+            let largest = LARGEST.with(|l| l.replace(None).unwrap());
+            image.unwrap();
+            println!("{path}: largest request {largest} B");
+            assert!(largest <= 4096, "{path}: {largest} B");
+        }
+    }
+
     /// A real CHD (first path of `DISC_REAL_CHDS`): nothing is allocated once it is open.
     #[test]
     #[ignore]
@@ -421,6 +446,8 @@ mod allocations {
         let mut sector = [0; SECTOR_SIZE];
         let mut spare = vec![0u8; super::disc::CHD_SPARE];
         image.read_sector_with(150, &mut sector, &mut spare).unwrap();
+        // The image's helper thread starts at its first long read (its stack is from the heap).
+        image.read_at_with(13, 64 * SECTOR_SIZE, &mut sector, &mut spare, |_, _| Ok(())).unwrap();
         COUNT.with(|n| n.set(Some(0)));
         // sequential, then a jump back and one far ahead (map checkpoints)
         let a = image.read_at_with(13, 3000 * SECTOR_SIZE, &mut sector, &mut spare, |_, _| Ok(()));

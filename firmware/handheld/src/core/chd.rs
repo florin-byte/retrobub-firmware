@@ -394,7 +394,35 @@ struct CompressedMap {
     types: MapBits,
     entries: MapBits,
     /// The state before hunk `CHECKPOINT * i`.
-    checkpoints: Vec<MapState>,
+    checkpoints: Checkpoints,
+}
+
+/// Checkpoints kept in one block: a full disc has several hundred, and the
+/// heap of a console that has run a few cores has no single piece for them all.
+const CHECKPOINT_BLOCK: usize = 64;
+
+/// The map's checkpoints, in blocks of [`CHECKPOINT_BLOCK`].
+#[derive(Default)]
+struct Checkpoints {
+    blocks: Vec<Vec<MapState>>,
+}
+
+impl Checkpoints {
+    fn push(&mut self, state: MapState) -> Result<(), String> {
+        const NO_MEMORY: &str = "not enough memory for the CHD map";
+        if self.blocks.last().is_none_or(|b| b.len() == CHECKPOINT_BLOCK) {
+            let mut block = Vec::new();
+            block.try_reserve_exact(CHECKPOINT_BLOCK).map_err(|_| NO_MEMORY.to_string())?;
+            self.blocks.try_reserve(1).map_err(|_| NO_MEMORY.to_string())?;
+            self.blocks.push(block);
+        }
+        self.blocks.last_mut().unwrap().push(state);
+        Ok(())
+    }
+
+    fn get(&self, index: usize) -> MapState {
+        self.blocks[index / CHECKPOINT_BLOCK][index % CHECKPOINT_BLOCK]
+    }
 }
 
 impl CompressedMap {
@@ -745,7 +773,7 @@ impl Chd {
             parent_bits,
             types,
             entries: MapBits::new(start, map_bytes),
-            checkpoints: Vec::with_capacity(hunk_count.div_ceil(CHECKPOINT) as usize),
+            checkpoints: Checkpoints::default(),
         };
 
         // The type stream first: the entries follow its end.
@@ -767,7 +795,7 @@ impl Chd {
         let mut crc = Crc16::new();
         for hunk in 0..hunk_count {
             if hunk % CHECKPOINT == 0 {
-                map.checkpoints.push(state);
+                map.checkpoints.push(state)?;
             }
             let kind = map.next_type(&mut state, file)?;
             let e = map.next_entry(kind, hunk, hunk_bytes, unit_bytes, &mut state, file)?;
@@ -810,7 +838,7 @@ impl Chd {
                 })
             }
             Map::Compressed(map) => {
-                let mut state = map.checkpoints[(hunk / CHECKPOINT) as usize];
+                let mut state = map.checkpoints.get((hunk / CHECKPOINT) as usize);
                 let first = hunk - hunk % CHECKPOINT;
                 for h in first..=hunk {
                     let kind = map.next_type(&mut state, &mut self.file)?;
