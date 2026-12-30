@@ -90,40 +90,110 @@ pub(crate) fn carry_out(state: &RefCell<UiState>, action: Option<Action>) {
     }
 }
 
-/// GB-349: look on the card for the picture of the console the Easy menu shows: the core's own
-/// (`cores/<id>/icon.rbi`), then the one of the games index (`games/consoles/<id>.rbi`). Asked once
-/// per console; without one the firmware draws its own.
+/// GB-349, GB-434: look on the card for the pictures of the consoles the Easy menu shows (the
+/// selected one and its two neighbors, one at a time). Asked once per console; without one the
+/// firmware draws its general picture.
 pub(crate) fn picture_fill() {
-    let Some((index, id)) = cores_screen::with(|s| {
-        let index = s.wanted_picture()?;
-        let id = s.core(index)?.id.clone();
-        s.picture_asked(index);
-        Some((index, id))
-    }) else {
+    let wanted = cores_screen::with(|s| {
+        let wanted = s.wanted_picture()?;
+        // The id goes on the stack: this runs at every step along the row of consoles.
+        let id = s.core(wanted.index).and_then(|core| arrayvec::ArrayString::<32>::from(&core.id).ok());
+        let count = !s.games_asked(wanted.index);
+        Some((wanted, id, count))
+    });
+    #[cfg(feature = "scan-probe")]
+    picture_probe();
+    let Some((wanted, id, count)) = wanted else {
         return;
     };
+    let Some(id) = id else {
+        // No core has an id this long (`core/info.rs`): it has no picture.
+        return cores_screen::with(|s| s.set_picture(wanted.index, wanted.turn, wanted.px, None));
+    };
+    #[cfg(feature = "scan-probe")]
+    crate::scan_probe::event(b'Q', wanted.index as u32, 0);
     // GB-355: read by the worker, not by the thread that draws.
-    crate::worker::send(crate::worker::Message::ConsolePicture { index, id });
+    crate::worker::send(crate::worker::Message::ConsolePicture { wanted, id, count });
 }
 
-/// The worker's side of `picture_fill`: what the card has for the core, sent back to the screen.
-pub(crate) fn picture_read(index: usize, id: &str) {
-    // GB-408: a console the firmware has a picture of is not looked for on the card.
-    let places = if crate::ui::console_art::known(id) {
-        Vec::new()
-    } else {
-        vec![format!("{BASE_DIR}cores/{id}/icon.rbi"), format!("{BASE_DIR}games/consoles/{id}.rbi")]
-    };
-    let picture = places
-        .iter()
-        .find_map(|path| crate::ui::games_index::read_picture(std::fs::File::open(path).ok()?, 192, 128).ok());
-    // GB-408: and how many games the index has for it.
-    let games = std::fs::File::open(format!("{BASE_DIR}games/{}", crate::ui::games_index::INDEX)).ok().and_then(|file| {
+/// Test firmware: the memory when the places for the pictures are taken and given back, and how
+/// long the reads between took.
+#[cfg(feature = "scan-probe")]
+fn picture_probe() {
+    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static HELD: AtomicU32 = AtomicU32::new(0);
+    static SELECTED: AtomicU32 = AtomicU32::new(u32::MAX);
+    let (held, (selected, ready)) = cores_screen::with(|s| (s.pictures_held() as u32, s.pictures_ready()));
+    if held > 0 {
+        crate::scan_probe::events_on(true);
+        if SELECTED.swap(selected as u32, Relaxed) != selected as u32 {
+            crate::scan_probe::event(b'K', selected as u32, ready);
+        }
+    }
+    if HELD.swap(held, Relaxed) != held {
+        let (reads, total, longest) = (PROBE_READS.swap(0, Relaxed), PROBE_US.swap(0, Relaxed), PROBE_MAX_US.swap(0, Relaxed));
+        let mut text = arrayvec::ArrayString::<96>::new();
+        use core::fmt::Write as _;
+        let _ = write!(text, "console pictures: {held} places; since last: {reads} reads, {total} us, longest {longest} us");
+        crate::scan_probe::mark(&text);
+        if held == 0 {
+            crate::scan_probe::events_on(false);
+            crate::scan_probe::events_write();
+            SELECTED.store(u32::MAX, Relaxed);
+        }
+    }
+}
+#[cfg(feature = "scan-probe")]
+static PROBE_READS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+#[cfg(feature = "scan-probe")]
+static PROBE_US: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+#[cfg(feature = "scan-probe")]
+static PROBE_MAX_US: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The worker's side of `picture_fill`: what the card has for the core, read into the place that
+/// came with the request and sent back to the screen.
+pub(crate) fn picture_read(mut wanted: cores_screen::WantedPicture, id: &str, count: bool) {
+    use core::sync::atomic::Ordering::Acquire;
+    // The row of consoles was left meanwhile: the place is given back here, at once.
+    if wanted.turn != cores_screen::PICTURE_TURN.load(Acquire) {
+        return;
+    }
+    #[cfg(feature = "scan-probe")]
+    let began = std::time::Instant::now();
+    // The user's own picture (/games/consoles) comes before the one a core brings in its folder.
+    // The paths are made on the stack. A picture larger than the place of one on this board is
+    // refused.
+    let (max_w, max_h) = if cfg!(feature = "rev4") { (192, 128) } else { (96, 64) };
+    let size = ["games/consoles/", "cores/"].iter().zip([".rbi", "/icon.rbi"]).find_map(|(folder, end)| {
+        use core::fmt::Write as _;
+        let mut path = arrayvec::ArrayString::<96>::new();
+        write!(path, "{BASE_DIR}{folder}{id}{end}").ok()?;
+        let file = std::fs::File::open(path.as_str()).ok()?;
+        crate::ui::games_index::read_picture_into(file, max_w, max_h, wanted.zoom, &mut wanted.px).ok()
+    });
+    #[cfg(feature = "scan-probe")]
+    {
+        use core::sync::atomic::Ordering::Relaxed;
+        let took = began.elapsed().as_micros() as u32;
+        crate::scan_probe::event(b'W', wanted.index as u32, took / 1000);
+        PROBE_READS.fetch_add(1, Relaxed);
+        PROBE_US.fetch_add(took, Relaxed);
+        // Only the worker writes it (no `fetch_max`: the Xtensa compiler fails on it).
+        if took > PROBE_MAX_US.load(Relaxed) {
+            PROBE_MAX_US.store(took, Relaxed);
+        }
+    }
+    // GB-408: and how many games the index has for it, the first time: opening the index takes
+    // longer than reading the picture, and the row of consoles waits for the answer.
+    let games = count.then(|| std::fs::File::open(format!("{BASE_DIR}games/{}", crate::ui::games_index::INDEX)).ok().and_then(|file| {
         let mut index = crate::ui::games_index::Index::open(file).ok()?;
         let core = *index.cores_of(id).ok()?.first()?;
         Some(index.console(core).ok()??.count)
-    });
-    crate::ui::send(crate::ui::Message::ConsolePicture { index, picture, games });
+    }));
+    if wanted.turn != cores_screen::PICTURE_TURN.load(Acquire) {
+        return;
+    }
+    crate::ui::send(crate::ui::Message::ConsolePicture { index: wanted.index, turn: wanted.turn, px: wanted.px, size, games });
 }
 
 impl UiState {

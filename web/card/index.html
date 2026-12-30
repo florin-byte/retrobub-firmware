@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="
+    default-src 'self';
+    connect-src 'self' https://api.github.com https://raw.githubusercontent.com;
+    img-src 'self' blob:;
+    style-src 'self';
+    script-src 'self' 'sha256-lF0/xyTVwDIcokPSv/EUsy7EtijIAeajCR3gmDjUxp8=';
+    object-src 'none';
+    base-uri 'none'">
+  <title>Retro Bub: set up the Easy menu</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+{
+  "imports": {
+    "./app.js": "./app.js?v=1.0.0",
+    "./lib/art.js": "./lib/art.js?v=1.0.0",
+    "./lib/binary.js": "./lib/binary.js?v=1.0.0",
+    "./lib/browser-fs.js": "./lib/browser-fs.js?v=1.0.0",
+    "./lib/images.js": "./lib/images.js?v=1.0.0",
+    "./lib/notes.js": "./lib/notes.js?v=1.0.0",
+    "./lib/prepare.js": "./lib/prepare.js?v=1.0.0",
+    "./lib/rules.js": "./lib/rules.js?v=1.0.0",
+    "./lib/scan.js": "./lib/scan.js?v=1.0.0",
+    "./lib/tables.js": "./lib/tables.js?v=1.0.0"
+  }
+}
+  </script>
+  <script type="module" src="app.js?v=1.0.0"></script>
+</head>
+<body>
+<main>
+  <header><p>RETRO BUB</p><h1>Set up the Easy menu</h1><p>This page makes the Games list of the Easy menu, with a cover for every game and a picture for every console. It does not add games or cores to the card, and your games and saves stay where they are.</p></header>
+  <p id="support" role="alert" hidden></p>
+  <section aria-labelledby="card-title">
+    <h2 id="card-title">1. Choose your SD card</h2>
+    <p>Connect the card to your computer. Choose its main folder, where you see your games and cores.</p>
+    <button id="choose-card" class="primary">Choose SD card</button>
+    <div id="card-drop" role="region" aria-label="Drop SD card folder">
+      <p>Or drag your card's main folder or drive here.</p>
+      <p class="hint">Use this if Chrome refuses the drive root in the folder picker. Allow read and write access.</p>
+    </div>
+    <p id="card-name">No card selected.</p>
+  </section>
+  <section aria-labelledby="covers-title">
+    <h2 id="covers-title">2. Add covers <span>(optional)</span></h2>
+    <p>Covers beside your games or in their Imgs folders come first. You can also choose a folder of covers on this computer.</p>
+    <button id="choose-covers" class="primary">Choose covers folder</button>
+    <p id="covers-name">No extra folder selected.</p>
+    <label><input id="download" type="checkbox" checked> Download missing covers</label>
+    <label><input id="redownload" type="checkbox"> Download all covers again</label>
+    <p class="hint">If downloading again fails, the previous cover is kept. Your own pictures always come first. Only game names are sent to GitHub to find covers. Covers come from libretro-thumbnails.</p>
+  </section>
+  <section aria-labelledby="icons-title">
+    <h2 id="icons-title">3. Console pictures</h2>
+    <label for="board">Your Game Bub board</label>
+    <select id="board"><option value="">Choose your board to get console pictures</option><option value="rev4">Game Bub rev4 (192×128)</option><option value="rev2">rev2 (96×64)</option></select>
+    <p class="hint">With your board chosen, every console that has no picture gets the standard one when you prepare the card. You can give a console your own picture instead; removing it brings the standard one back. Standard pictures: <a href="https://github.com/KyleBing/retro-game-console-icons" rel="noreferrer">KyleBing/retro-game-console-icons</a> (CC BY 4.0). A picture is cropped to its content. A plain background becomes transparent.</p>
+    <div id="consoles">Choose your card to see its consoles.</div>
+  </section>
+  <section aria-labelledby="prepare-title">
+    <h2 id="prepare-title">4. Prepare the card</h2>
+    <p>Keep this page open and leave the card connected until it finishes. Nothing is written until the list and covers are ready.</p>
+    <button id="prepare" class="primary" disabled>Prepare card</button>
+    <button id="cancel" hidden>Cancel</button>
+    <progress id="progress" max="1" value="0" aria-label="Preparation progress"></progress>
+    <p id="status" role="status" aria-live="polite">Choose a card to start.</p>
+    <p class="hint">If the card is removed during the final writing step, it may be left without a game list. Keep this page open, reconnect it and choose Write again to save the prepared result.</p>
+    <div id="result" hidden>
+      <h3 id="result-title"></h3>
+      <p id="result-message"></p>
+      <p id="summary"></p>
+      <details>
+        <summary id="report-title">Notices and files left aside normally</summary>
+        <pre id="report"></pre>
+      </details>
+    </div>
+  </section>
+</main>
+</body>
+</html>

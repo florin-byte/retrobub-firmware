@@ -28,6 +28,7 @@ mod settings;
 mod setup;
 pub(crate) use setup::carry_out as carry_out_setup;
 mod tools;
+pub(crate) use tools::scan_games;
 
 
 const LEVEL_INCREMENT: i32 = 5;
@@ -262,32 +263,14 @@ fn chrome_screen(screen: ScreenId) -> chrome::Screen {
 /// Theme names, as shown in Settings (index = `UI_THEME`).
 pub const THEME_NAMES: &[&str] = &["Game Bub", "DMG", "GBC", "GBA", "NES", "Sky"];
 
-/// One set of UI colors, as 0xRRGGBB (see `shell::Theme` for what each is used for).
-struct ThemeColors {
-    bg: u32,
-    surface: u32,
-    surface_alt: u32,
-    fg: u32,
-    text: u32,
-    text_dim: u32,
-    text_secondary: u32,
-    border: u32,
-    border_dim: u32,
-    highlight: u32,
-    status_bg: u32,
-    /// 0: same as fg
-    status_fg: u32,
-    icon: u32,
-    logo_face: u32,
-    logo_shadow: u32,
-    level: u32,
-    icon_dim: u32,
-    track: u32,
+// GB-434: the saved Card index stays stable even when its file is unavailable.
+const CARD_THEME_NAMES: &[&str] = &["Game Bub", "DMG", "GBC", "GBA", "NES", "Sky", "Card"];
+
+fn theme_names() -> &'static [&'static str] {
+    if crate::ui::card_theme::get().is_some() { CARD_THEME_NAMES } else { THEME_NAMES }
 }
 
-/// Colors of logo.png.
-const LOGO_FACE: u32 = 0x810F97;
-const LOGO_SHADOW: u32 = 0x5B0B6A;
+use crate::ui::card_theme::{ThemeColors, LOGO_FACE, LOGO_SHADOW};
 
 /// A theme colored after a console, from a few base colors.
 const fn console_theme(
@@ -405,6 +388,14 @@ pub struct BootLogoColors {
 pub fn boot_logo_colors() -> BootLogoColors {
     let theme = kvs::keys::UI_THEME.get().unwrap_or(0);
     let dark = kvs::keys::DARK_MODE.get().unwrap_or(false);
+    // GB-434: Card colors are already loaded before the boot animation starts.
+    if theme == THEMES.len() as i32 {
+        if let Some(card) = crate::ui::card_theme::get() {
+            let colors = card.colors(dark);
+            return BootLogoColors { bg: colors.bg, face: colors.logo_face,
+                shadow: colors.logo_shadow, glow: glow_peak(colors.logo_face) };
+        }
+    }
     let (light_colors, dark_colors) = THEMES.get(theme as usize).unwrap_or(&THEMES[0]);
     let colors = if dark { dark_colors } else { light_colors };
     BootLogoColors {
@@ -428,6 +419,12 @@ fn glow_peak(face: u32) -> u32 {
 
 /// The UI's colors for a theme of `THEMES`, light or dark.
 fn theme_colors(theme: i32, dark: bool) -> Theme {
+    // GB-434: Card RGB black is a real color, never the built-in zero sentinel.
+    if theme == THEMES.len() as i32 {
+        if let Some(card) = crate::ui::card_theme::get() {
+            return card.theme(dark);
+        }
+    }
     let (light_colors, dark_colors) = THEMES.get(theme as usize).unwrap_or(&THEMES[0]);
     let colors = if dark { dark_colors } else { light_colors };
     let c = |rgb: u32| [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];

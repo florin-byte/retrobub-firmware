@@ -66,6 +66,14 @@ impl Router {
 
     /// A button was pressed (`repeat`: it is held) or released.
     pub fn button(&mut self, host: &mut impl Host, pad: Pad, pressed: bool, repeat: bool, screen: Rect, rev2: bool) {
+        // The worker owns the card index while scanning. Only B can request leaving this page.
+        if tools_screen::with(|s| s.scanning()) {
+            if pad == Pad::Key(Key::B) {
+                let action = tools_screen::with(|s| s.button(Key::B, pressed, repeat));
+                host.tools(action);
+            }
+            return;
+        }
         match (pad, pressed) {
             // Home acts on its release, so that it can be held with a volume button.
             (Pad::Key(Key::Home), true) => {

@@ -184,7 +184,9 @@ def scan_games(card, cores):
             if len(choices) > 1:
                 # The nearest recognized parent folder wins over a broader collection folder.
                 for parent in reversed(path.relative_to(card).parts[:-1]):
-                    matches = [i for i in choices if parent.lower() in FOLDERS.get(cores[i].tag, set())]
+                    # A core without folder names of its own: the folder named as the last part of its id.
+                    matches = [i for i in choices if parent.lower() in FOLDERS.get(
+                        cores[i].tag, {cores[i].id.rsplit(".", 1)[-1].lower()})]
                     if matches:
                         choices = matches
                         break

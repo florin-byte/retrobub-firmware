@@ -1,6 +1,7 @@
 pub mod atomic_file;
 pub mod background_io;
 pub mod localtime;
+pub mod png_thumb;
 
 use std::{
     fs::File,

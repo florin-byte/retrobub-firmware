@@ -22,6 +22,10 @@ pub(crate) fn carry_out(state: &'static RefCell<UiState>, action: Option<Action>
         }
         Some(Action::Cores) => super::set_screen(ScreenId::Cores),
         Some(Action::Settings) => super::set_screen(ScreenId::Settings),
-        Some(Action::Tools) => super::set_screen(ScreenId::Tools),
+        Some(Action::Tools) => {
+            super::set_screen(ScreenId::Tools);
+            #[cfg(feature = "scan-probe")]
+            crate::link::log_memory("scan-probe");
+        }
     }
 }

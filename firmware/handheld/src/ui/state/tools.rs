@@ -8,6 +8,15 @@ pub(crate) fn carry_out(action: Option<tools_screen::Action>) {
     use tools_screen::Action;
     match action {
         None => {}
+        Some(Action::StartScan) => {
+            use std::sync::atomic::Ordering;
+            crate::ui::SCAN_CANCEL.store(false, Ordering::Release);
+            crate::ui::SCAN_ACTIVE.store(true, Ordering::Release);
+            crate::worker::send(crate::worker::Message::ScanGames);
+        }
+        Some(Action::CancelScan) => {
+            crate::ui::SCAN_CANCEL.store(true, std::sync::atomic::Ordering::Release);
+        }
         Some(Action::MainMenu) => super::set_screen(ScreenId::MainMenu),
         Some(Action::StartUsb) => {
             usb::configure_usb(usb::UsbMode::ConsoleAndMassStorage).expect("USB setup failed");
@@ -51,4 +60,22 @@ pub(crate) fn carry_out_info(action: Option<info_screen::Action>) {
             Device::lock().reboot();
         }
     }
+}
+
+/// Runs only on the existing worker. Release an old Games reader before staging the index.
+pub(crate) fn scan_games() {
+    super::games_worker_close();
+    #[cfg(feature = "scan-probe")]
+    let began = std::time::Instant::now();
+    let result = crate::ui::games_scan::scan_with_free(
+        std::path::Path::new(super::cores::BASE_DIR),
+        &crate::ui::SCAN_CANCEL,
+        |progress| crate::ui::send(crate::ui::Message::ScanProgress(progress)),
+        || unsafe {
+            esp_idf_svc::sys::heap_caps_get_free_size(esp_idf_svc::sys::MALLOC_CAP_INTERNAL)
+        },
+    );
+    #[cfg(feature = "scan-probe")]
+    crate::scan_probe::scan_done(began.elapsed().as_millis() as u64, &result);
+    crate::ui::send(crate::ui::Message::ScanFinished(result));
 }

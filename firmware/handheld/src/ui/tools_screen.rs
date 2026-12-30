@@ -8,10 +8,16 @@ use core::fmt::Write;
 use super::draw::{Rect, Span, StackStr, FONT12, FONT12B};
 use super::game_screen::Key;
 use super::list::List;
+use super::games_scan::{Error, Progress, Stage, Summary};
 use super::widgets::{self, Colors, Dirty, BTN_A, BTN_B, BTN_HOME, GAP, HINT, LINE, STATUS};
 
 const ROW: i32 = 20;
-const TOOLS: [&str; 3] = ["Mount SD Card over USB", "FlashGBX Cartridge Backup / Restore", "Debug battery info"];
+const TOOLS: [&str; 4] = [
+    "Scan card for games",
+    "Mount SD Card over USB",
+    "FlashGBX Cartridge Backup / Restore",
+    "Debug battery info",
+];
 /// The battery is read this often while its page is shown.
 pub const BATTERY_MS: u32 = 500;
 
@@ -21,6 +27,7 @@ pub enum Page {
     Usb,
     Cart,
     Battery,
+    Scan,
 }
 
 /// What the firmware has to do after a button.
@@ -33,6 +40,16 @@ pub enum Action {
     EndUsb,
     StartCart,
     EndCart,
+    StartScan,
+    CancelScan,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ScanState {
+    Ready,
+    Running,
+    Done(Summary),
+    Failed(Error),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -54,6 +71,9 @@ pub struct ToolsScreen {
     battery: Battery,
     /// Since the battery was last read.
     battery_ms: u32,
+    scan: ScanState,
+    progress: Progress,
+    cancel_requested: bool,
     dirty: Dirty,
 }
 
@@ -67,6 +87,9 @@ impl ToolsScreen {
             mounted: false,
             battery: Battery { charging: false, vbus_good: false, voltage: 0.0, level: 0.0, current: 0.0 },
             battery_ms: 0,
+            scan: ScanState::Ready,
+            progress: Progress { folders: 0, games: 0, stage: Stage::Cores, made: 0, total: 0 },
+            cancel_requested: false,
             dirty: Dirty::new(),
         }
     }
@@ -99,10 +122,51 @@ impl ToolsScreen {
         self.page
     }
 
+    pub fn scanning(&self) -> bool {
+        self.active && self.page == Page::Scan && self.scan == ScanState::Running
+    }
+
+    pub fn scan_progress(&mut self, progress: Progress) {
+        if self.scanning() && self.progress != progress {
+            let pictures = |stage| matches!(stage, Stage::Icons | Stage::Covers);
+            let changed = self.progress.stage != progress.stage
+                && (pictures(progress.stage) || pictures(self.progress.stage));
+            self.progress = progress;
+            if changed {
+                // Another number of lines and "Stop" instead of "Cancel".
+                self.mark_all();
+                return;
+            }
+            // Only the counter row changes while scanning, including phase changes; while covers
+            // are made the row above it counts too.
+            let area = widgets::area(self.screen);
+            let top = middle(area.y, area.h, 2 * LINE);
+            let first = if progress.stage == Stage::Covers { top } else { top + LINE };
+            self.mark(first.max(area.y), (top + 2 * LINE).min(area.bottom()));
+        }
+    }
+
+    pub fn scan_finished(&mut self, result: Result<Summary, Error>) {
+        // Not `scanning()`: a scan that ends while Tools is not shown must still end here.
+        if self.scan != ScanState::Running {
+            return;
+        }
+        // B while the pictures were made: the list is in place, the result says what was made.
+        if self.cancel_requested && result.is_err() {
+            self.open_list();
+        } else {
+            self.scan = match result {
+                Ok(summary) => ScanState::Done(summary),
+                Err(error) => ScanState::Failed(error),
+            };
+            self.mark_all();
+        }
+    }
+
     pub fn set_mounted(&mut self, mounted: bool) {
         if self.mounted != mounted {
             self.mounted = mounted;
-            if self.page == Page::Usb {
+            if matches!(self.page, Page::Usb | Page::Scan) {
                 self.mark_all();
             }
         }
@@ -167,6 +231,27 @@ impl ToolsScreen {
                 self.open_list();
                 None
             }
+            Page::Scan if pressed && !repeat && key == Key::A
+                && self.scan == ScanState::Ready && self.mounted =>
+            {
+                self.scan = ScanState::Running;
+                self.progress = Progress { folders: 0, games: 0, stage: Stage::Cores, made: 0, total: 0 };
+                self.cancel_requested = false;
+                self.mark_all();
+                Some(Action::StartScan)
+            }
+            Page::Scan if !pressed && key == Key::B => {
+                if self.scanning() {
+                    if self.cancel_requested {
+                        return None;
+                    }
+                    self.cancel_requested = true;
+                    Some(Action::CancelScan)
+                } else {
+                    self.open_list();
+                    None
+                }
+            }
             _ => None,
         }
     }
@@ -174,11 +259,14 @@ impl ToolsScreen {
     fn open(&mut self, tool: usize) -> Option<Action> {
         let (page, action) = match tool {
             // Without a card there is nothing to show to the computer.
-            0 => (Page::Usb, self.mounted.then_some(Action::StartUsb)),
-            1 => (Page::Cart, Some(Action::StartCart)),
+            0 => (Page::Scan, None),
+            1 => (Page::Usb, self.mounted.then_some(Action::StartUsb)),
+            2 => (Page::Cart, Some(Action::StartCart)),
             _ => (Page::Battery, None),
         };
         self.page = page;
+        self.scan = ScanState::Ready;
+        self.cancel_requested = false;
         // The battery's page starts empty; its values come with the first reading.
         self.battery = Battery::default();
         self.battery_ms = 0;
@@ -250,6 +338,7 @@ impl ToolsScreen {
                 self.draw_text(span, c, &[text]);
                 self.draw_hint(span, c, &BTN_HOME, "Exit");
             }
+            Page::Scan => self.paint_scan(span, c),
             Page::Cart => {
                 self.draw_text(
                     span,
@@ -305,6 +394,68 @@ impl ToolsScreen {
                 }
                 self.draw_hint(span, c, &BTN_B, "Back");
             }
+        }
+    }
+
+    fn paint_scan<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>) {
+        let mut first = StackStr::<64>::new();
+        let mut second = StackStr::<64>::new();
+        if !self.mounted {
+            self.draw_text(span, c, &["Error: no SD card mounted"]);
+        } else {
+            match self.scan {
+                ScanState::Ready => self.draw_text(span, c, &[
+                    "Build the Games list on this card.",
+                    "Covers are kept; new ones come from PNG.",
+                ]),
+                ScanState::Running if self.progress.stage == Stage::Icons => {
+                    self.draw_text(span, c, &["Making console pictures..."]);
+                }
+                ScanState::Running if self.progress.stage == Stage::Covers => {
+                    let _ = write!(first, "Covers from PNG: {} made", self.progress.made);
+                    let _ = write!(second, "{} of {} games checked", self.progress.games, self.progress.total);
+                    self.draw_text(span, c, &[first.as_str(), second.as_str()]);
+                }
+                ScanState::Running => {
+                    let _ = write!(second, "{} folders, {} games", self.progress.folders, self.progress.games);
+                    self.draw_text(span, c, &["Scanning...", second.as_str()]);
+                }
+                ScanState::Done(summary) => {
+                    let _ = write!(first, "Done. {} games.", summary.games);
+                    let _ = write!(second, "{} with covers.", summary.covers);
+                    let mut third = StackStr::<64>::new();
+                    if summary.made > 0 || summary.icons > 0 {
+                        let _ = write!(third, "New: {} covers, {} console pictures.", summary.made, summary.icons);
+                        self.draw_text(span, c, &[first.as_str(), second.as_str(), third.as_str()]);
+                    } else {
+                        self.draw_text(span, c, &[first.as_str(), second.as_str()]);
+                    }
+                }
+                ScanState::Failed(error) => {
+                    let lines: &[&str] = match error {
+                        Error::Memory => &["Not enough memory.", "Restart the console and try again."],
+                        Error::Cancelled => &["Scan cancelled.", "Previous list kept."],
+                        Error::Limit(limit) => {
+                            let _ = write!(first, "Too many games for a scan ({}).", limit);
+                            &[first.as_str(), "Use the card page on a computer."]
+                        }
+                        Error::Io => &["Card read or write failed.", "Try scanning again."],
+                        Error::Invalid => &["Invalid card data", "or a name exceeds scanner limits."],
+                    };
+                    self.draw_text(span, c, lines);
+                }
+            }
+        }
+        if self.scan == ScanState::Ready && self.mounted {
+            widgets::hints(span, c, self.screen, &[(&BTN_B, "Back"), (&BTN_A, "Start")]);
+        } else {
+            // From the pictures on, the list is in place: B only stops, what is made stays.
+            let label = match (self.scanning(), self.progress.stage) {
+                (true, Stage::Icons | Stage::Covers) => "Stop",
+                (true, _) => "Cancel",
+                _ => "Back",
+            };
+            self.draw_hint(span, c, &BTN_B, label);
         }
     }
 
@@ -367,7 +518,7 @@ mod tests {
     fn the_list_goes_round_and_b_leaves() {
         let mut s = shown(true);
         press(&mut s, &[Key::Up]);
-        assert_eq!(s.list.current(), Some(2));
+        assert_eq!(s.list.current(), Some(3));
         press(&mut s, &[Key::Down]);
         assert_eq!(s.list.current(), Some(0));
         assert_eq!(s.button(Key::B, true, false), Some(Action::MainMenu));
@@ -380,6 +531,7 @@ mod tests {
     #[test]
     fn the_usb_drive_starts_with_a_card_and_ends_on_home() {
         let mut s = shown(true);
+        press(&mut s, &[Key::Down]);
         assert_eq!(s.button(Key::A, true, false), Some(Action::StartUsb));
         assert_eq!(s.page(), Page::Usb);
         // Nothing but the release of Home leaves the page.
@@ -388,6 +540,7 @@ mod tests {
         assert_eq!(s.button(Key::Home, false, false), Some(Action::EndUsb));
 
         let mut s = shown(false);
+        press(&mut s, &[Key::Down]);
         assert_eq!(s.button(Key::A, true, false), None);
         assert_eq!(s.page(), Page::Usb);
         assert_eq!(s.button(Key::Home, false, false), Some(Action::EndUsb));
@@ -396,7 +549,7 @@ mod tests {
     #[test]
     fn the_cartridge_reader_starts_and_ends_on_home() {
         let mut s = shown(true);
-        press(&mut s, &[Key::Down]);
+        press(&mut s, &[Key::Down, Key::Down]);
         assert_eq!(s.button(Key::A, true, false), Some(Action::StartCart));
         assert_eq!(press(&mut s, &[Key::B]), None);
         assert_eq!(s.button(Key::Home, false, false), Some(Action::EndCart));
@@ -406,7 +559,7 @@ mod tests {
     fn the_battery_is_read_by_the_clock_and_b_goes_back() {
         let mut s = shown(true);
         assert!(!s.battery_due(1000));
-        press(&mut s, &[Key::Down, Key::Down]);
+        press(&mut s, &[Key::Down, Key::Down, Key::Down]);
         assert_eq!(s.button(Key::A, true, false), None);
         assert_eq!(s.page(), Page::Battery);
         s.take_dirty();
@@ -446,7 +599,7 @@ mod tests {
             border_rgb: [23, 0, 0], surface_rgb: [24, 0, 0], track_rgb: [25, 0, 0], level_rgb: [26, 0, 0],
         };
         for (w, h) in [(240, 160), (360, 240), (40, 30), (0, 0)] {
-            for tool in 0..3 {
+            for tool in 0..4 {
                 let mut s = shown(true);
                 s.set_active(true, Rect::new(0, 0, w, h));
                 for _ in 0..tool {
@@ -463,6 +616,49 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn scan_starts_once_and_b_waits_for_worker_cleanup() {
+        let mut s = shown(true);
+        assert_eq!(s.button(Key::A, true, false), None);
+        assert_eq!(s.page(), Page::Scan);
+        assert_eq!(s.button(Key::A, true, false), Some(Action::StartScan));
+        assert!(s.scanning());
+        assert_eq!(s.button(Key::A, true, false), None);
+        assert_eq!(s.button(Key::Home, false, false), None);
+        s.take_dirty();
+        let progress = Progress { folders: 138, games: 1294, stage: Stage::Scanning, made: 0, total: 0 };
+        s.scan_progress(progress);
+        let dirty = s.take_dirty().unwrap();
+        assert_eq!(dirty.1 - dirty.0, LINE);
+        s.scan_progress(progress);
+        assert_eq!(s.take_dirty(), None);
+        assert_eq!(s.button(Key::B, false, false), Some(Action::CancelScan));
+        assert!(s.scanning());
+        assert_eq!(s.button(Key::B, false, false), None);
+        s.scan_finished(Err(Error::Cancelled));
+        assert_eq!(s.page(), Page::List);
+    }
+
+    #[test]
+    fn scan_without_card_and_worker_results() {
+        let mut s = shown(false);
+        s.button(Key::A, true, false);
+        assert_eq!(s.button(Key::A, true, false), None);
+        assert!(!s.scanning());
+        s.button(Key::B, false, false);
+        assert_eq!(s.page(), Page::List);
+        s.set_mounted(true);
+        for result in [Ok(Summary { games: 100, covers: 42, made: 0, icons: 0 }), Err(Error::Memory)] {
+            s.button(Key::A, true, false);
+            s.button(Key::A, true, false);
+            s.scan_finished(result);
+            assert!(!s.scanning());
+            assert_eq!(s.page(), Page::Scan);
+            s.button(Key::B, false, false);
+            assert_eq!(s.page(), Page::List);
         }
     }
 }

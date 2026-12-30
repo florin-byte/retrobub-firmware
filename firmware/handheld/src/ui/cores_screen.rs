@@ -134,6 +134,57 @@ pub enum Action {
     MainMenu,
 }
 
+/// GB-434: a place for a console's picture from the card. The memory of a place is taken once, when
+/// the row of consoles is shown, and given back when it is left: a step along the row reads the
+/// new picture into a place that became free, and asks for no memory.
+struct Slot {
+    /// The console whose picture is here or is being read into here; none: the place is free.
+    index: Option<usize>,
+    /// The size of what is kept (0: the card has no picture for the console).
+    w: i32,
+    h: i32,
+    /// 1, or how many pixels of the whole picture one of the kept ones stands for.
+    zoom: i32,
+    /// Large enough for a whole picture where one's pixel is larger than a pixel of the screen.
+    big: bool,
+    /// None while the worker reads into it.
+    px: Option<Vec<u16>>,
+}
+
+/// What the worker is asked to read, with the memory to read it into.
+#[derive(Debug)]
+pub struct WantedPicture {
+    pub index: usize,
+    pub zoom: usize,
+    pub turn: u32,
+    pub px: Vec<u16>,
+}
+
+/// Counts the times the pictures were given back: an answer from before is dropped, by the worker
+/// already, so that its memory is free before a core or a game starts.
+pub static PICTURE_TURN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// What stays free, in all, after a place for a neighbor's picture was taken. Measured on rev2
+/// (GB-434): about 135 KB are free in the menu after games, in pieces of at most 40 KB, so the
+/// largest piece says nothing here; a place is 12 KB and three leave about 98 KB. The place of the
+/// selected console is taken whenever there is memory for it.
+const PICTURE_RESERVE: usize = 64 * 1024;
+
+/// Whether `bytes` can be taken and leave `PICTURE_RESERVE` free.
+fn room_for(bytes: usize) -> bool {
+    #[cfg(target_os = "espidf")]
+    {
+        use esp_idf_svc::sys;
+        let free = unsafe { sys::heap_caps_get_free_size(sys::MALLOC_CAP_INTERNAL | sys::MALLOC_CAP_8BIT) };
+        free >= bytes + PICTURE_RESERVE
+    }
+    #[cfg(not(target_os = "espidf"))]
+    {
+        let _ = (bytes, PICTURE_RESERVE);
+        true
+    }
+}
+
 pub struct CoresScreen {
     active: bool,
     screen: Rect,
@@ -160,12 +211,24 @@ pub struct CoresScreen {
     dirty: Option<(i32, i32)>,
     /// GB-349: the Easy menu: the cores as a row of consoles.
     easy: bool,
-    /// The picture the card has for a core (its place in the list, width, height, pixels; no
-    /// pixels: the card has none and the firmware draws its own).
-    picture: Option<(usize, i32, i32, Vec<u16>)>,
+    /// GB-434: the places for the pictures of the selected console and of its two neighbors.
+    pictures: Vec<Slot>,
+    /// There was no memory for any place: the general picture is drawn.
+    no_room: bool,
+    /// A was pressed on a console: no place is taken again until the row is entered anew or the
+    /// selection moves. The core or the games that start need the memory.
+    leaving: bool,
+    /// The value of `PICTURE_TURN` the places were taken at.
+    turn: u32,
+    /// The selected console when a picture was last asked for, and whether the last step was to
+    /// the right: the neighbor on that side is read first.
+    last: Option<usize>,
+    forward: bool,
     /// GB-408: how many games the index of the card has for each core, as far as it was asked
     /// (none: not known, or the card has no index).
     games: Vec<Option<u32>>,
+    /// The cores whose number of games came from the card: the index is not read again for them.
+    counted: Vec<bool>,
     /// The core whose picture was asked for and has not come yet.
     asked: Option<usize>,
 }
@@ -191,8 +254,14 @@ impl CoresScreen {
             marquee_at: (0, 0),
             dirty: None,
             easy: false,
-            picture: None,
+            pictures: Vec::new(),
+            no_room: false,
+            leaving: false,
+            turn: 0,
+            last: None,
+            forward: true,
             games: Vec::new(),
+            counted: Vec::new(),
             asked: None,
         }
     }
@@ -204,46 +273,225 @@ impl CoresScreen {
             if easy && self.sub == Sub::Detail {
                 self.sub = Sub::List;
             }
-            self.picture = None;
-            self.asked = None;
+            self.release_pictures();
             self.mark_all();
         }
     }
 
-    /// The core whose picture is to be looked for on the card: the selected console, once.
-    pub fn wanted_picture(&self) -> Option<usize> {
-        if !self.active || !self.easy || self.sub != Sub::List {
-            return None;
-        }
-        let current = self.core_list.current().filter(|&i| i < self.cores.len())?;
-        (self.picture.as_ref().map(|p| p.0) != Some(current) && self.asked != Some(current)).then_some(current)
+    /// The consoles the Easy menu shows: the selected one, then its neighbors, first the one on the
+    /// side of the last step.
+    fn shown(&self) -> [Option<usize>; 3] {
+        let count = self.cores.len();
+        let Some(current) = self.core_list.current().filter(|&i| i < count) else {
+            return [None; 3];
+        };
+        let next = (count > 1).then_some((current + 1) % count);
+        let previous = (count > 2).then_some((current + count - 1) % count);
+        if self.forward || previous.is_none() { [Some(current), next, previous] } else { [Some(current), previous, next] }
     }
 
-    /// The picture of the core at `index` is being read: it is not asked for again.
-    pub fn picture_asked(&mut self, index: usize) {
-        self.asked = Some(index);
+    fn pictures_shown(&self) -> bool {
+        self.active && self.easy && self.sub == Sub::List
     }
 
-    /// What the card has for the core at `index`: a picture no larger than the place of one, or
-    /// nothing.
-    pub fn set_picture(&mut self, index: usize, picture: Option<(usize, usize, Vec<u16>)>) {
-        if self.asked == Some(index) {
+    /// For the notes of a test firmware: the selected console, and which pictures are ready to be
+    /// drawn (1: the selected console's, whole; 2: the next one's; 4: the previous one's).
+    pub fn pictures_ready(&self) -> (usize, u32) {
+        let (count, current) = (self.cores.len().max(1), self.core_list.current().unwrap_or(0));
+        let ready = |index: usize, whole: bool| {
+            self.pictures.iter().any(|slot| slot.index == Some(index) && slot.px.is_some() && (!whole || slot.zoom == 1)) as u32
+        };
+        (current, ready(current, true) | ready((current + 1) % count, false) << 1 | ready((current + count - 1) % count, false) << 2)
+    }
+
+    /// How many places for pictures are held (for the memory notes of a test firmware).
+    pub fn pictures_held(&self) -> usize {
+        self.pictures.len()
+    }
+
+    /// Gives the memory of the pictures back. What the worker is reading is dropped when it comes.
+    pub fn release_pictures(&mut self) {
+        if !self.pictures.is_empty() || self.asked.is_some() || self.no_room {
+            self.pictures = Vec::new();
             self.asked = None;
+            self.no_room = false;
+            self.last = None;
+            self.turn = PICTURE_TURN.fetch_add(1, core::sync::atomic::Ordering::AcqRel) + 1;
         }
-        // The answer for a console that was left meanwhile is not kept.
-        if !self.active || self.core_list.current() != Some(index) {
+    }
+
+    /// Takes the places, once: one for the selected console (whole), then one for each neighbor
+    /// (every `scale`-th pixel) as long as memory stays free after it. Without memory for all of
+    /// them fewer pictures are shown; without any, the general one.
+    fn take_pictures(&mut self) {
+        if !self.pictures.is_empty() || self.no_room {
             return;
         }
-        let (max_w, max_h) = (console_art::W * self.scale(), console_art::H * self.scale());
-        self.picture = Some(match picture {
-            Some((w, h, px)) if w as i32 <= max_w && h as i32 <= max_h && px.len() == w * h => (index, w as i32, h as i32, px),
-            _ => (index, 0, 0, Vec::new()),
-        });
+        let (small, scale) = ((console_art::W * console_art::H) as usize, self.scale() as usize);
+        let mut places = Vec::new();
+        if places.try_reserve_exact(3).is_ok() {
+            for place in 0..3 {
+                let mut px = Vec::new();
+                // The whole picture of the selected console, where the screen shows it enlarged:
+                // one large piece. Without it the selected console is read smaller, as a neighbor.
+                let big = place == 0 && scale > 1 && px.try_reserve_exact(small * scale * scale).is_ok();
+                if !big && (place > 0 && !room_for(small * 2) || px.try_reserve_exact(small).is_err()) {
+                    break;
+                }
+                places.push(Slot { index: None, w: 0, h: 0, zoom: 1, big, px: Some(px) });
+            }
+        }
+        self.no_room = places.is_empty();
+        self.pictures = if places.is_empty() { Vec::new() } else { places };
+        self.turn = PICTURE_TURN.load(core::sync::atomic::Ordering::Acquire);
+    }
+
+    /// Frees the places of the consoles that left the view. Where the selected console's picture
+    /// is whole and a neighbor's is not, the whole place serves only the selected one: the picture
+    /// of a console that became a neighbor is copied, smaller, into a free place.
+    fn tidy_pictures(&mut self) {
+        let (shown, scale) = (self.shown(), self.scale());
+        for slot in &mut self.pictures {
+            if slot.px.is_some() && slot.index.is_some() && !shown.contains(&slot.index) {
+                slot.index = None;
+            }
+        }
+        if scale == 1 || self.pictures.is_empty() {
+            return;
+        }
+        let (whole, rest) = self.pictures.split_at_mut(1);
+        let whole = &mut whole[0];
+        if !whole.big {
+            return;
+        }
+        let (Some(from), Some(_)) = (whole.px.as_ref(), whole.index) else {
+            return;
+        };
+        if whole.index == shown[0] {
+            for slot in rest.iter_mut().filter(|slot| slot.index == whole.index && slot.px.is_some()) {
+                slot.index = None;
+            }
+            return;
+        }
+        if !rest.iter().any(|slot| slot.index == whole.index) {
+            if let Some(to) = rest.iter_mut().find(|slot| slot.index.is_none() && slot.px.is_some()) {
+                let (w, h) = ((whole.w + scale - 1) / scale, (whole.h + scale - 1) / scale);
+                let px = to.px.as_mut().unwrap();
+                px.clear();
+                if (w * h) as usize <= px.capacity() {
+                    for y in 0..h {
+                        px.extend((0..w).map(|x| from[(y * scale * whole.w + x * scale) as usize]));
+                    }
+                    (to.index, to.w, to.h, to.zoom) = (whole.index, w, h, scale);
+                }
+            }
+        }
+        whole.index = None;
+    }
+
+    /// The picture to be looked for on the card, with the place it is read into: of the selected
+    /// console, then of its neighbors, one at a time.
+    pub fn wanted_picture(&mut self) -> Option<WantedPicture> {
+        if !self.pictures_shown() || self.leaving {
+            self.release_pictures();
+            return None;
+        }
+        if self.no_room && self.core_list.current() != self.last {
+            // Another console: the memory may be there now.
+            (self.no_room, self.last) = (false, self.core_list.current());
+        }
+        self.take_pictures();
+        if self.asked.is_some() || self.pictures.is_empty() {
+            return None;
+        }
+        let (current, count) = (self.core_list.current(), self.cores.len());
+        if let (Some(last), Some(now)) = (self.last, current) {
+            if last != now && count > 0 {
+                self.forward = now == (last + 1) % count;
+            }
+        }
+        self.last = current;
+        self.tidy_pictures();
+        let scale = self.scale();
+        // Without the large place the selected console is held as its neighbors are.
+        let whole = scale == 1 || self.pictures.iter().any(|slot| slot.big);
+        for (place, index) in self.shown().into_iter().enumerate() {
+            let (Some(index), selected) = (index, place == 0) else {
+                continue;
+            };
+            if self.pictures.iter().any(|slot| slot.index == Some(index) && (!selected || !whole || slot.zoom == 1)) {
+                continue;
+            }
+            let fits = |slot: &Slot| slot.px.is_some() && (!whole || scale == 1 || slot.big == selected);
+            let free = self.pictures.iter().position(|slot| slot.index.is_none() && fits(slot));
+            // The selected console takes a neighbor's place when there are fewer places than three.
+            let free = free.or_else(|| {
+                selected.then(|| self.pictures.iter().position(|slot| slot.index != Some(index) && fits(slot))).flatten()
+            });
+            let Some(slot) = free.map(|at| &mut self.pictures[at]) else {
+                continue;
+            };
+            let zoom = if selected && whole { 1 } else { scale };
+            (slot.index, slot.w, slot.h, slot.zoom) = (Some(index), 0, 0, zoom);
+            self.asked = Some(index);
+            return Some(WantedPicture { index, zoom: zoom as usize, turn: self.turn, px: slot.px.take()? });
+        }
+        None
+    }
+
+    /// The worker's answer: the place with what was read into it, and the size of that, or none
+    /// when the card has no picture for the console.
+    pub fn set_picture(&mut self, index: usize, turn: u32, px: Vec<u16>, size: Option<(usize, usize)>) {
+        // The pictures were given back meanwhile: this memory goes too.
+        if turn != self.turn {
+            return;
+        }
+        let Some(slot) = self.pictures.iter_mut().find(|slot| slot.index == Some(index) && slot.px.is_none()) else {
+            return;
+        };
+        (slot.w, slot.h) = match size {
+            Some((w, h)) if px.len() == w * h => (w as i32, h as i32),
+            _ => (0, 0),
+        };
+        slot.px = Some(px);
+        self.asked = None;
+        self.tidy_pictures();
+        // Only the lines of the pictures: a whole frame takes about 40 ms on the console, and
+        // the pictures of a step would cost as much as the step itself.
+        let top = self.plate().y + 9;
+        self.mark(top, top + console_art::H * self.scale());
+    }
+
+    /// For the tools that draw the screens: other pixels for the picture of a console that has one.
+    pub fn put_picture(&mut self, index: usize, w: usize, h: usize, pixels: &[u16]) {
+        if let Some(slot) = self.pictures.iter_mut().find(|slot| slot.index == Some(index) && slot.zoom == 1) {
+            if let Some(px) = slot.px.as_mut().filter(|px| pixels.len() == w * h && w * h <= px.capacity()) {
+                px.clear();
+                px.extend_from_slice(pixels);
+                (slot.w, slot.h) = (w as i32, h as i32);
+                self.mark_all();
+            }
+        }
+    }
+
+    /// Whether the number of games of the core at `index` was already asked for.
+    pub fn games_asked(&self, index: usize) -> bool {
+        self.counted.get(index).copied().unwrap_or(false)
+    }
+
+    /// The card index was replaced: discard cached counts and request the selected picture again.
+    pub fn invalidate_index(&mut self) {
+        self.games.fill(None);
+        self.counted.fill(false);
+        self.release_pictures();
         self.mark_all();
     }
 
     /// GB-408: how many games the card's index lists for the core at `index`.
     pub fn set_games(&mut self, index: usize, games: Option<u32>) {
+        if let Some(counted) = self.counted.get_mut(index) {
+            *counted = true;
+        }
         if let Some(place) = self.games.get_mut(index) {
             if *place != games {
                 *place = games;
@@ -282,8 +530,7 @@ impl CoresScreen {
         self.screen = screen;
         if !active {
             // The names of the last folder are not kept while a game runs.
-            self.picture = None;
-            self.asked = None;
+            self.release_pictures();
             self.files.clear();
             self.file_list.reset(0, None, FILE_ROW, 0);
             self.dirty = None;
@@ -294,6 +541,7 @@ impl CoresScreen {
             self.resize();
             return None;
         }
+        self.leaving = false;
         self.files.clear();
         self.file_list.reset(0, None, FILE_ROW, 0);
         self.path.clear();
@@ -316,8 +564,11 @@ impl CoresScreen {
 
     /// The cores of the card, with the one to select.
     pub fn set_cores(&mut self, cores: Vec<Core>, selected: usize) {
+        // The places and what was asked for belong to the old list.
+        self.release_pictures();
         self.cores = cores;
         self.games = vec![None; self.cores.len()];
+        self.counted = vec![false; self.cores.len()];
         let visible = self.list_view(false).h;
         self.core_list.reset(self.cores.len(), Some(selected), CORE_ROW, visible);
         self.restart_marquee();
@@ -331,6 +582,7 @@ impl CoresScreen {
     /// A core asks for a file: the file list opens, empty, until the folder has been read.
     pub fn files_begin(&mut self) {
         self.sub = Sub::Files;
+        self.release_pictures();
         self.files.clear();
         self.file_list.reset(0, None, FILE_ROW, 0);
         self.loading = true;
@@ -404,6 +656,7 @@ impl CoresScreen {
     pub fn set_error(&mut self, error: String) {
         self.error = error;
         self.sub = Sub::Error;
+        self.release_pictures();
         self.mark_all();
     }
 
@@ -442,11 +695,19 @@ impl CoresScreen {
         let before = self.core_list;
         if self.easy {
             match key {
-                Key::Left => self.core_list.up(CORE_ROW, visible),
-                Key::Right => self.core_list.down(CORE_ROW, visible),
+                Key::Left => {
+                    self.leaving = false;
+                    self.core_list.up(CORE_ROW, visible)
+                }
+                Key::Right => {
+                    self.leaving = false;
+                    self.core_list.down(CORE_ROW, visible)
+                }
                 Key::A if !repeat => {
                     if let Some(current) = self.core_list.current() {
                         self.selected = current;
+                        self.leaving = true;
+                        self.release_pictures();
                         return Some(Action::Games(current));
                     }
                 }
@@ -493,6 +754,7 @@ impl CoresScreen {
                 if self.detail_back {
                     self.open_list();
                 } else {
+                    self.release_pictures();
                     return Some(Action::Run(self.selected));
                 }
             }
@@ -567,6 +829,7 @@ impl CoresScreen {
             return self.open_list();
         }
         self.sub = Sub::Detail;
+        self.release_pictures();
         self.detail_back = false;
         self.mark_all();
     }
@@ -849,6 +1112,40 @@ impl CoresScreen {
         Rect::new(area.x + (area.w - w) / 2, area.y + 2, w, h)
     }
 
+    /// The picture of the console at `index`, in the middle of the place with its top left corner at
+    /// (`x`, `y`): the card's, or the general one when the card has none. Nothing while the card's
+    /// answer has not come, so that the general picture does not flash before the console's own.
+    fn draw_console<P: Pixel>(&self, span: &mut Span<P>, index: usize, x: i32, y: i32, faded: bool, clip: Rect) {
+        let s = self.scale();
+        // The whole picture when there are two of a console.
+        let ready = self.pictures.iter().filter(|slot| slot.index == Some(index) && slot.px.is_some());
+        let Some((picture, px)) = ready.min_by_key(|slot| slot.zoom).and_then(|slot| Some((slot, slot.px.as_ref()?))) else {
+            if self.no_room && !faded {
+                console_art::draw(span, console_art::art(), x, y, s, faded, clip);
+            }
+            return;
+        };
+        if picture.w == 0 {
+            return console_art::draw(span, console_art::art(), x, y, s, faded, clip);
+        }
+        let (zoom, w, h) = (picture.zoom, picture.w, picture.h);
+        let (left, first) = (x + (console_art::W * s - w * zoom) / 2, y + (console_art::H * s - h * zoom) / 2);
+        if span.y < first || span.y >= first + h * zoom || !clip.has_line(span.y) {
+            return;
+        }
+        let row = ((span.y - first) / zoom * w) as usize;
+        let from = left.max(clip.x).max(span.x);
+        let to = (left + w * zoom).min(clip.right()).min(span.x + span.px.len() as i32);
+        for at in from..to {
+            if faded && (at + span.y) & 1 != 0 {
+                continue;
+            }
+            if let Some([r, g, b]) = super::games_index::rgb(px[row + ((at - left) / zoom) as usize]) {
+                span.px[(at - span.x) as usize] = P::from_rgb(r, g, b);
+            }
+        }
+    }
+
     /// GB-349: the consoles of the Easy menu.
     fn draw_consoles<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
         let area = self.area();
@@ -867,7 +1164,7 @@ impl CoresScreen {
         if count > 1 {
             for (index, x) in [((current + count - 1) % count, plate.x - 14 - console_art::W * s), ((current + 1) % count, plate.right() + 14)] {
                 if count > 2 || index != current && (x > plate.x) == (index > current) {
-                    console_art::draw(span, console_art::art(&self.cores[index].id), x, top, s, true, self.screen);
+                    self.draw_console(span, index, x, top, true, self.screen);
                 }
             }
             // An arrow at each side of the plate.
@@ -879,22 +1176,7 @@ impl CoresScreen {
             }
         }
         span.pill(plate, 10, c.surface);
-        match &self.picture {
-            Some((index, w, h, px)) if *index == current && !px.is_empty() => {
-                // The card's own picture, in the middle of the plate.
-                let (left, first) = (plate.x + (plate.w - w) / 2, plate.y + (plate.h - h) / 2);
-                let line = span.y - first;
-                if (0..*h).contains(&line) {
-                    for (i, &pixel) in px[(line * w) as usize..((line + 1) * w) as usize].iter().enumerate() {
-                        let at = left + i as i32 - span.x;
-                        if let (Some([r, g, b]), true) = (super::games_index::rgb(pixel), at >= 0 && (at as usize) < span.px.len()) {
-                            span.px[at as usize] = P::from_rgb(r, g, b);
-                        }
-                    }
-                }
-            }
-            _ => console_art::draw(span, console_art::art(&self.cores[current].id), plate.x + 10, top, s, false, plate),
-        }
+        self.draw_console(span, current, plate.x + 10, top, false, plate);
         let core = &self.cores[current];
         let name = plate.bottom() + 5;
         span.text_middle(&FONT12B, area.x, area.w, name, &core.name, c.fg, area);
@@ -1105,6 +1387,124 @@ mod tests {
         s.set_cores(cores(3), 1);
         s.set_active(false, SCREEN);
         assert_eq!(s.set_active(true, SCREEN), None);
+    }
+
+    /// The worker's part: a picture of 4 x 2 for every console but the seventh.
+    fn answer(s: &mut CoresScreen, mut wanted: WantedPicture) {
+        let size = (wanted.index != 7).then(|| {
+            wanted.px.clear();
+            wanted.px.extend([0x8000 | wanted.index as u16; 8]);
+            (4, 2)
+        });
+        s.set_picture(wanted.index, wanted.turn, wanted.px, size);
+    }
+
+    #[test]
+    fn three_places_are_taken_once_and_a_step_asks_for_no_memory() {
+        // GB-434: all pictures are on the card; an empty answer leaves the general one.
+        let mut s = open(1);
+        s.set_easy(true);
+        s.set_cores(cores(8), 0);
+        // The selected console first, then the next and the previous, one at a time.
+        for index in [0, 1, 7] {
+            let wanted = s.wanted_picture().unwrap();
+            assert_eq!((wanted.index, wanted.zoom, wanted.px.capacity()), (index, 1, 96 * 64));
+            assert!(s.wanted_picture().is_none());
+            answer(&mut s, wanted);
+        }
+        assert!(s.wanted_picture().is_none());
+        assert!(s.pictures.iter().any(|slot| slot.index == Some(7) && slot.w == 0));
+        let places: Vec<_> = s.pictures.iter().map(|slot| slot.px.as_ref().unwrap().as_ptr()).collect();
+        // Steps along the row: the new console is already here, its new neighbor is read into the
+        // place that became free, and the three places are the same memory all along.
+        for step in 1..20 {
+            press(&mut s, if step < 12 { Key::Right } else { Key::Left });
+            let current = s.core_list.current().unwrap();
+            assert!(s.pictures.iter().any(|slot| slot.index == Some(current) && slot.px.is_some()));
+            while let Some(wanted) = s.wanted_picture() {
+                assert!(places.contains(&wanted.px.as_ptr()));
+                answer(&mut s, wanted);
+            }
+            let mut now: Vec<_> = s.pictures.iter().map(|slot| slot.px.as_ref().unwrap().as_ptr()).collect();
+            now.sort();
+            let mut before = places.clone();
+            before.sort();
+            assert_eq!(now, before);
+        }
+        // After a step to the left the neighbor on the left is read first.
+        press(&mut s, Key::Left);
+        let current = s.core_list.current().unwrap();
+        let wanted = s.wanted_picture().unwrap();
+        assert_eq!(wanted.index, (current + 7) % 8);
+        answer(&mut s, wanted);
+        // Two steps before anything was read: the selected console comes first.
+        press(&mut s, Key::Right);
+        press(&mut s, Key::Right);
+        press(&mut s, Key::Right);
+        assert_eq!(s.wanted_picture().unwrap().index, s.core_list.current().unwrap());
+    }
+
+    #[test]
+    fn the_pictures_are_given_back_before_a_core_or_the_games_and_a_late_answer_is_dropped() {
+        let mut s = open(1);
+        s.set_easy(true);
+        s.set_cores(cores(8), 0);
+        let wanted = s.wanted_picture().unwrap();
+        assert_eq!(s.pictures_held(), 3);
+        // A on a console: the places are free before the action is carried out.
+        assert!(matches!(press(&mut s, Key::A), Some(Action::Games(_) | Action::Run(_))));
+        assert_eq!(s.pictures_held(), 0);
+        assert_ne!(wanted.turn, PICTURE_TURN.load(core::sync::atomic::Ordering::Acquire));
+        answer(&mut s, wanted);
+        assert_eq!(s.pictures_held(), 0);
+        // Nothing is taken again while the games or the core start.
+        assert!(s.wanted_picture().is_none());
+        assert_eq!(s.pictures_held(), 0);
+        // A step along the row: the screen was not left after all.
+        press(&mut s, Key::Right);
+        let wanted = s.wanted_picture().unwrap();
+        assert_eq!(s.pictures_held(), 3);
+        // A new list of cores: the places of the old one go, with what was asked for.
+        s.set_cores(cores(5), 0);
+        assert_eq!(s.pictures_held(), 0);
+        answer(&mut s, wanted);
+        assert_eq!(s.pictures_held(), 0);
+        // Leaving the screen gives them back as well.
+        let _ = s.wanted_picture();
+        assert_eq!(s.pictures_held(), 3);
+        s.set_active(false, SCREEN);
+        assert_eq!(s.pictures_held(), 0);
+    }
+
+    #[test]
+    fn without_the_large_place_the_selected_console_is_read_smaller() {
+        // rev4: the whole picture of the selected console is 49 KB in one piece. When the heap has
+        // no such piece, the three small places serve, and every console is read at half size.
+        let mut s = CoresScreen::new();
+        s.set_active(true, Rect::new(0, 0, 480, 320));
+        s.set_easy(true);
+        s.set_cores(cores(8), 0);
+        let wanted = s.wanted_picture().unwrap();
+        assert_eq!((wanted.zoom, wanted.px.capacity()), (1, 192 * 128));
+        s.release_pictures();
+        s.pictures = (0..3).map(|_| Slot { index: None, w: 0, h: 0, zoom: 1, big: false, px: Some(Vec::with_capacity(96 * 64)) }).collect();
+        s.turn = PICTURE_TURN.load(core::sync::atomic::Ordering::Acquire);
+        for index in [0, 1, 7] {
+            let wanted = s.wanted_picture().unwrap();
+            assert_eq!((wanted.index, wanted.zoom, wanted.px.capacity()), (index, 2, 96 * 64));
+            answer(&mut s, wanted);
+        }
+        assert!(s.wanted_picture().is_none());
+        for _ in 0..10 {
+            press(&mut s, Key::Right);
+            let current = s.core_list.current().unwrap();
+            assert!(s.pictures.iter().any(|slot| slot.index == Some(current) && slot.px.is_some()));
+            while let Some(wanted) = s.wanted_picture() {
+                assert_eq!(wanted.zoom, 2);
+                answer(&mut s, wanted);
+            }
+            assert_eq!(s.pictures_held(), 3);
+        }
     }
 
     fn in_files(n: usize) -> CoresScreen {

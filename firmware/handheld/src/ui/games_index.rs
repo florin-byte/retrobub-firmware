@@ -481,6 +481,31 @@ pub fn read_picture<R: Read>(mut file: R, max_w: usize, max_h: usize) -> io::Res
     Ok((w, ht, px))
 }
 
+/// As `read_picture`, into memory the caller already has: nothing is asked for. `zoom`: 1, or keep
+/// only every `zoom`-th pixel of every `zoom`-th line. The size of what was kept; an error when it
+/// does not fit in the capacity of `px`.
+pub fn read_picture_into<R: Read>(mut file: R, max_w: usize, max_h: usize, zoom: usize, px: &mut Vec<u16>) -> io::Result<(usize, usize)> {
+    let mut h = [0u8; 8];
+    file.read_exact(&mut h)?;
+    let (w, ht) = (u16_at(&h, 4) as usize, u16_at(&h, 6) as usize);
+    let mut line = [0u8; 2 * 192];
+    if &h[0..4] != b"RBI1" || w == 0 || ht == 0 || w > max_w || ht > max_h || 2 * w > line.len() || zoom == 0 {
+        return Err(bad("not a picture"));
+    }
+    let (kept_w, kept_h) = (w.div_ceil(zoom), ht.div_ceil(zoom));
+    if kept_w * kept_h > px.capacity() {
+        return Err(bad("picture too large"));
+    }
+    px.clear();
+    for y in 0..ht {
+        file.read_exact(&mut line[..2 * w])?;
+        if y % zoom == 0 {
+            px.extend(line[..2 * w].chunks_exact(2).step_by(zoom).map(|p| u16::from_le_bytes([p[0], p[1]])));
+        }
+    }
+    Ok((kept_w, kept_h))
+}
+
 /// The red, green and blue of an ARGB1555 pixel, or None for a transparent one.
 pub fn rgb(pixel: u16) -> Option<[u8; 3]> {
     let wide = |v: u16| ((v & 31) as u8) << 3 | ((v & 31) as u8) >> 2;

@@ -308,7 +308,14 @@ fn rows(page: &'static Page) -> Vec<Row> {
             }
             settings::Entry::Checkbox { name, key } => row(name, Kind::Checkbox(key.get().unwrap())),
             settings::Entry::List { name, key, choices } => {
-                row(name, Kind::List(Choices::Fixed(choices), key.get().unwrap()))
+                // GB-434: expose Card only when its boot-time file was valid.
+                let mut selected = key.get().unwrap();
+                let choices = if std::ptr::eq(*key, &crate::kvs::keys::UI_THEME) {
+                    let choices = super::theme_names();
+                    if !(0..choices.len() as i32).contains(&selected) { selected = 0; }
+                    choices
+                } else { *choices };
+                row(name, Kind::List(Choices::Fixed(choices), selected))
             }
             settings::Entry::SystemDatetime { name } => {
                 let dt = localtime::to_local(OffsetDateTime::now_utc());

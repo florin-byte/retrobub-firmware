@@ -19,6 +19,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 // The firmware's own UI, compiled unchanged: everything of it that does not touch the hardware.
 mod ui {
+    // GB-434: compile the card parser and fixed-buffer loader unchanged on the host.
+    #[path = "../../../../src/ui/card_theme.rs"]
+    pub mod card_theme;
     #[path = "../../../../src/ui/pixel.rs"]
     pub mod pixel;
     #[path = "../../../../src/ui/shell.rs"]
@@ -37,6 +40,8 @@ mod ui {
     pub mod cores_screen;
     #[path = "../../../../src/ui/games_index.rs"]
     pub mod games_index;
+    #[path = "../../../../src/ui/games_scan.rs"]
+    pub mod games_scan;
     #[path = "../../../../src/ui/games_screen.rs"]
     pub mod games_screen;
     #[path = "../../../../src/ui/tools_screen.rs"]
@@ -72,6 +77,11 @@ mod ui {
 }
 
 mod fontgen;
+
+#[path = "../../../src/util/png_thumb.rs"]
+mod png_thumb;
+#[cfg(test)]
+mod png_thumb_tests;
 
 use ui::outline::Outline;
 use ui::cheats_page;
@@ -174,17 +184,27 @@ unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         Self::note(layout.size());
         BLOCKS.fetch_add(1, Ordering::Relaxed);
-        System.alloc(layout)
+        let pointer = System.alloc(layout);
+        #[cfg(test)]
+        ui::games_scan::tracking::allocation(pointer as usize, layout.size());
+        pointer
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
         BLOCKS.fetch_sub(1, Ordering::Relaxed);
+        #[cfg(test)]
+        ui::games_scan::tracking::deallocation(ptr as usize);
         System.dealloc(ptr, layout)
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
         Self::note(new_size);
-        System.realloc(ptr, layout, new_size)
+        #[cfg(test)]
+        ui::games_scan::tracking::deallocation(ptr as usize);
+        let pointer = System.realloc(ptr, layout, new_size);
+        #[cfg(test)]
+        ui::games_scan::tracking::allocation(pointer as usize, new_size);
+        pointer
     }
 }
 
@@ -342,6 +362,15 @@ const SCENES: &[&str] = &[
     "settings_b_2",
     "settings_b_4",
     // GB-328: the rest of the Tools, About and Error screens, before they move to the firmware.
+    "tools_scan",
+    "tools_scan_running",
+    "tools_scan_running_power",
+    "tools_scan_done",
+    "tools_scan_covers",
+    "tools_scan_done_new",
+    "tools_scan_error",
+    "tools_scan_nocard",
+    "tools_scan@rev4",
     "tools_down",
     "tools_wrap",
     "tools_dark",
@@ -1040,10 +1069,40 @@ impl Harness {
     }
 
     /// The firmware's `sync_screens`: its screens learn which of them is shown, if any.
+    /// GB-434: the pictures of the consoles are on the card. Here the card is `fixture/consoles`,
+    /// one picture per console by the last part of the core's id; another core has none.
+    fn card_pictures(&self) {
+        while let Some((mut wanted, id)) = cores_screen::with(|c| {
+            let wanted = c.wanted_picture()?;
+            let id = c.core(wanted.index).map(|core| core.id.clone()).unwrap_or_default();
+            Some((wanted, id))
+        }) {
+            let last = id.rsplit('.').next().unwrap_or("");
+            let name = if last == "Dreamcast" { "DC" } else { last };
+            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixture/consoles/");
+            let size = std::fs::File::open(format!("{path}{name}.rbi")).ok()
+                .and_then(|file| games_index::read_picture(file, 192, 128).ok())
+                // A rev4 card has pictures of twice the size: each pixel of the fixture four times.
+                .map(|(w, h, px)| if size().0 == 240 { (w, h, px) } else {
+                    (w * 2, h * 2, (0..w * h * 4).map(|i| px[i / (w * 2) / 2 * w + i % (w * 2) / 2]).collect())
+                })
+                // As the firmware reads it: through the file's bytes, into the place it was given.
+                .and_then(|(w, h, px)| {
+                    let mut file = b"RBI1".to_vec();
+                    file.extend([w as u16, h as u16].iter().chain(&px).flat_map(|v| v.to_le_bytes()));
+                    games_index::read_picture_into(&file[..], 192, 128, wanted.zoom, &mut wanted.px).ok()
+                });
+            cores_screen::with(|c| c.set_picture(wanted.index, wanted.turn, wanted.px, size));
+        }
+    }
+
     fn sync(&self) -> bool {
         let (w, h) = size();
         // The console's drawing is the rev2 one at the rev2 size.
-        route::sync(&mut Stub, Rect::new(0, 0, w as i32, h as i32), w == 240)
+        let changed = route::sync(&mut Stub, Rect::new(0, 0, w as i32, h as i32), w == 240);
+        // The firmware looks for the pictures in its main loop, after a screen became active.
+        self.card_pictures();
+        changed
     }
 
     /// One button by its name, pressed and released, through the firmware's own `route.rs`
@@ -1756,6 +1815,7 @@ fn setup(h: &Harness, scene: &str) -> bool {
                 // The last console has no picture of its own.
                 "consoles_other" => h.keys(&["left", "left", "left"]),
                 "consoles_card" => {
+                    // GB-434: the selected console is the known Game Boy Advance (index 1).
                     // A picture from the card: 96 x 64, a frame and a band.
                     let px: Vec<u16> = (0..96 * 64usize)
                         .map(|i| {
@@ -1769,13 +1829,13 @@ fn setup(h: &Harness, scene: &str) -> bool {
                             }
                         })
                         .collect();
-                    let index = cores_screen::with(|c| c.wanted_picture()).unwrap();
+                    let index = 1;
                     // `UI_CONSOLE_RBI`: a picture made by the script, to look at it here.
-                    let picture = match std::env::var_os("UI_CONSOLE_RBI") {
-                        Some(path) => games_index::read_picture(std::fs::File::open(path).unwrap(), 192, 128).ok(),
-                        None => Some((96, 64, px)),
+                    let (w, h, px) = match std::env::var_os("UI_CONSOLE_RBI") {
+                        Some(path) => games_index::read_picture(std::fs::File::open(path).unwrap(), 192, 128).unwrap(),
+                        None => (96, 64, px),
                     };
-                    cores_screen::with(|c| c.set_picture(index, picture));
+                    cores_screen::with(|c| c.put_picture(index, w, h, &px));
                 }
                 "consoles_power" => h.keys(&["Power"]),
                 // B: the main menu, on Consoles (as `easy_menu_consoles`).
@@ -2361,27 +2421,59 @@ fn setup(h: &Harness, scene: &str) -> bool {
             }
         }
         s if s.starts_with("tools") => {
-            shell::with(|sh| sh.mounted = s != "tools_usb_nocard");
+            shell::with(|sh| sh.mounted = s != "tools_usb_nocard" && s != "tools_scan_nocard");
             set_screen(ScreenId::Tools);
             h.sync();
             if s.ends_with("_dark") {
                 h.dark();
             }
             match s {
+                "tools_scan" | "tools_scan_nocard" => h.keys(&["a"]),
+                "tools_scan_running" | "tools_scan_running_power" | "tools_scan_done" | "tools_scan_error"
+                | "tools_scan_covers" | "tools_scan_done_new" => {
+                    h.keys(&["a", "a"]);
+                    tools_screen::with(|screen| {
+                        screen.scan_progress(ui::games_scan::Progress {
+                            folders: 138,
+                            games: 1294,
+                            stage: ui::games_scan::Stage::Scanning,
+                            made: 0,
+                            total: 0,
+                        });
+                        if s == "tools_scan_done" {
+                            screen.scan_finished(Ok(ui::games_scan::Summary { games: 1294, covers: 742, made: 0, icons: 0 }));
+                        } else if s == "tools_scan_covers" {
+                            screen.scan_progress(ui::games_scan::Progress {
+                                folders: 0,
+                                games: 340,
+                                stage: ui::games_scan::Stage::Covers,
+                                made: 12,
+                                total: 1294,
+                            });
+                        } else if s == "tools_scan_done_new" {
+                            screen.scan_finished(Ok(ui::games_scan::Summary { games: 1294, covers: 842, made: 100, icons: 2 }));
+                        } else if s == "tools_scan_error" {
+                            screen.scan_finished(Err(ui::games_scan::Error::Memory));
+                        }
+                    });
+                }
                 "tools_down" => h.keys(&["down"]),
                 "tools_wrap" => h.keys(&["up"]),
                 "tools_power" => h.keys(&["down", "Power"]),
-                "tools_usb" | "tools_usb_nocard" | "tools_usb_dark" => h.keys(&["a"]),
-                "tools_cart" => h.keys(&["down", "a"]),
-                "tools_battery" | "tools_battery_dark" => h.keys(&["down", "down", "a"]),
+                "tools_usb" | "tools_usb_nocard" | "tools_usb_dark" => h.keys(&["down", "a"]),
+                "tools_cart" => h.keys(&["down", "down", "a"]),
+                "tools_battery" | "tools_battery_dark" => h.keys(&["down", "down", "down", "a"]),
                 "tools_battery_values" => {
-                    h.keys(&["down", "down", "a"]);
+                    h.keys(&["down", "down", "down", "a"]);
                     // The values are read every 500 ms.
                     assert!(tools_screen::with(|s| s.battery_due(500)));
                     tools_screen::with(|s| s.set_battery(battery()));
                 }
-                "tools_battery_b" => h.keys(&["down", "down", "a", "b"]),
+                "tools_battery_b" => h.keys(&["down", "down", "down", "a", "b"]),
                 _ => {}
+            }
+            if s == "tools_scan_running_power" {
+                h.keys(&["Power", "Home", "Select", "a"]);
             }
         }
         s if s.starts_with("about") => {
@@ -2421,7 +2513,7 @@ fn setup(h: &Harness, scene: &str) -> bool {
 }
 
 /// Scenes that must give the same frame: leaving the Cheats page ends where the keys alone would.
-const SAME: [(&str, &str); 50] = [
+const SAME: [(&str, &str); 51] = [
     ("setup_c0_t10", "setup_c0"),
     ("setup_c1_b", "setup_c0"),
     ("setup_c0_b", "setup"),
@@ -2457,6 +2549,7 @@ const SAME: [(&str, &str); 50] = [
     ("game_room_menu_back", "game_room_search"),
     ("game_room_loading", "game_loading_50"),
     ("tools_battery_b", "tools"),
+    ("tools_scan_running_power", "tools_scan_running"),
     ("settings_b_choice_b", "settings_b_2"),
     ("settings_b_power_back", "settings_b_2"),
     ("settings_b_date_b", "settings_b_4"),
@@ -2648,6 +2741,8 @@ fn main() {
                 "down", "right", "up", "left", "left", "Power", "down", "Power", "dark", "right", "nocard", "left", "right",
                 "down", "right", "up", "card", "up", "boot_end", "a", "b", "down", "a", "b", "left", "a", "Home",
             ]
+        } else if scene.starts_with("tools_scan") {
+            &["scan_progress", "scan_progress", "Power", "Home", "scan_done", "b"]
         } else if scene.starts_with("tools") {
             // The list, the battery read by the clock, back, the card taken out under the USB page.
             &[
@@ -2702,6 +2797,15 @@ fn main() {
                 "clock2" => chrome::with(|c| c.set_clock("12:35")),
                 "tick" => cores_screen::with(|s| s.tick(1000 + 40 * 17)),
                 "dark" => h.dark(),
+                "scan_progress" => tools_screen::with(|s| s.scan_progress(ui::games_scan::Progress {
+                    folders: n as u32,
+                    games: n as u32 * 100,
+                    stage: ui::games_scan::Stage::Scanning,
+                    made: 0,
+                    total: 0,
+                })),
+                "scan_done" => tools_screen::with(|s| s.scan_finished(Ok(ui::games_scan::Summary {
+                    games: 1294, covers: 742, made: 0, icons: 0 }))),
                 "battery" => {
                     let due = tools_screen::with(|s| s.battery_due(500));
                     if due {

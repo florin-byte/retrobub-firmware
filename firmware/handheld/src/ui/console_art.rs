@@ -1,7 +1,8 @@
-//! GB-349, GB-408: pictures of the consoles, for the Easy menu. Each is at most 96 x 64 and is part
-//! of the firmware image (`res/consoles/*.rbi`, made by `scripts/rev2/make_console_icons.py` from
-//! `assets/consoles`): they are read where they are in the flash and take no memory, so the
-//! selected console and its neighbors are drawn the same way and at once.
+//! GB-349, GB-408, GB-434: the general picture of a console, for the Easy menu, and the year a
+//! console went on sale. The pictures of the consoles themselves are on the card
+//! (`games/consoles/<core id>.rbi`, or the one a core brings); the firmware carries only the
+//! general one (`res/consoles/Other.rbi`, at most 96 x 64, made by
+//! `scripts/rev2/make_console_icons.py`), read where it is in the flash.
 
 use super::draw::{Pixel, Rect, Span};
 
@@ -33,63 +34,12 @@ macro_rules! art {
 }
 
 art! {
-    GB = "GB";
-    GBA = "GBA";
-    NES = "NES";
-    SNES = "SNES";
-    SMS = "SMS";
-    MD = "MD";
-    GG = "GG";
-    LYNX = "Lynx";
-    SATURN = "Saturn";
-    JAGUAR = "Jaguar";
-    PSX = "PSX";
-    DC = "DC";
     OTHER = "Other";
 }
 
-/// The picture of a console the firmware knows, by the last part of its core's id
-/// ("Retro-Bub.SNES").
-fn known_art(core_id: &str) -> Option<&'static Art> {
-    let system = core_id.rsplit('.').next().unwrap_or("");
-    let is = |names: &[&str]| names.iter().any(|name| system.eq_ignore_ascii_case(name));
-    Some(if is(&["GB", "GBC", "DMG"]) {
-        &GB
-    } else if is(&["GBA"]) {
-        &GBA
-    } else if is(&["NES", "FDS"]) {
-        &NES
-    } else if is(&["SNES", "SFC"]) {
-        &SNES
-    } else if is(&["SMS", "SG1000"]) {
-        &SMS
-    } else if is(&["MD", "Genesis", "MegaDrive"]) {
-        &MD
-    } else if is(&["GG", "GameGear"]) {
-        &GG
-    } else if is(&["Lynx"]) {
-        &LYNX
-    } else if is(&["Saturn"]) {
-        &SATURN
-    } else if is(&["Jaguar"]) {
-        &JAGUAR
-    } else if is(&["PSX"]) {
-        &PSX
-    } else if is(&["Dreamcast", "DC"]) {
-        &DC
-    } else {
-        return None;
-    })
-}
-
-/// The picture of a core: its console's, or the one for a console the firmware does not know.
-pub fn art(core_id: &str) -> &'static Art {
-    known_art(core_id).unwrap_or(&OTHER)
-}
-
-/// The firmware has the picture of this core's console (the card is not asked for one).
-pub fn known(core_id: &str) -> bool {
-    known_art(core_id).is_some()
+/// The general picture, for a console that has none on the card.
+pub fn art() -> &'static Art {
+    &OTHER
 }
 
 /// GB-408: the year a console first went on sale (Japan or North America, whichever came first),
@@ -156,18 +106,14 @@ mod tests {
     }
 
     #[test]
-    fn a_core_has_its_consoles_picture() {
+    fn a_core_has_its_consoles_year() {
         for id in ["Game-Bub.GB", "Game-Bub.GBA", "Retro-Bub.NES", "Retro-Bub.SNES", "Retro-Bub.SMS", "Retro-Bub.MD",
             "Retro-Bub.GG", "Retro-Bub.Lynx", "Retro-Bub.Saturn", "Retro-Bub.Jaguar", "Retro-Bub.PSX",
             "Retro-Bub.Dreamcast"]
         {
-            assert!(known(id), "{id}");
             assert!(year(id).is_some(), "{id}");
         }
-        assert!(!known("Someone.Else") && !known(""));
-        assert!(core::ptr::eq(art("Someone.Else"), &OTHER));
-        assert!(core::ptr::eq(art("retro-bub.saturn"), &SATURN));
-        assert!(core::ptr::eq(art("Retro-Bub.Dreamcast"), &DC));
+        assert_eq!(year("Someone.Else"), None);
         assert_eq!(year("Retro-Bub.Dreamcast"), Some(1998));
     }
 }

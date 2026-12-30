@@ -4,22 +4,120 @@ This is my firmware for the [Game Bub](https://github.com/elipsitz/gamebub). It 
 1.1.0 with the things I added and fixed. The repo also has the FPGA framework and the built-in cores (boot, Game Boy / Game Boy
 Color and Game Boy Advance) with my fixes, so you can build all of it. It is not the official Game Bub firmware.
 
-The ready-to-flash files are in the [releases](../../releases).
+## Easy menu setup page
 
-## In the sources since v0.7.0 (not in a release yet)
+### 👉 <https://florin-byte.github.io/retrobub-firmware/web/card/>
 
-- **GD-ROM discs** for the [Sega Dreamcast core](https://github.com/florin-byte/gamebub-dreamcast): a `.chd` made by
-  `chdman createcd` from a GD-ROM, or a Redump `.cue` with its high-density area. The firmware gives the core the
-  disc's two tables of contents and its sectors; the console's region follows the disc.
-- **A core with a clock gets the local time**, the one the menu shows, not UTC. The Dreamcast BIOS compares the
-  clock with the date it stored and asked for the date again when the clock was behind.
-- **CHD images read faster**: the disc decoders are built for speed and, on a long read, the next hunk is
-  decompressed on the second CPU core while the current one goes to the core.
-- The Dreamcast in the Easy menu and in the games index (`make_games_index.py`: folders `dreamcast` / `dc`).
-- For the Dreamcast core only, the firmware writes a small log next to the core's files, `dc_diag.txt`: the core's
-  counters and the disc read times. It is there to find defects while the core is young.
+This page makes the Games list, the covers and the console pictures for the Easy menu, from the games you already
+have on your SD card. Open it in Chrome or Edge on a computer, every time you add games. It is explained below.
 
-Tested on my rev2 console with the Dreamcast core. To use it, build the firmware as described below.
+The firmware files are in the [releases](../../releases).
+
+## Update v0.8.0 (30 Dec 2026)
+
+### The Easy menu, now without a script
+
+The Easy menu is the simple way to use the console. You turn it on in Settings, Menu, Easy, and the first screen becomes this one, with two big buttons, Games and Consoles:
+
+![The first screen of the Easy menu](docs/rev2/img/easy-menu.png)
+
+**Games** is one list with every game on your card, whatever console it is for. Each game has its cover on the right and the short name of its console next to the title. You press A on a game and it starts. L and R jump to the next letter, Select opens the search, X marks a favorite and Y shows only the favorites.
+
+![The Games screen](docs/rev2/img/easy-games.png)
+
+**Consoles** is a row with the consoles you have cores for, each with its picture, the year it came out and how many games you have for it. Left and Right move through them, and A on a console opens the same Games list with only the games of that console.
+
+![The Consoles screen](docs/rev2/img/easy-consoles.png)
+
+For these two screens the console needs three things on the SD card: the list of games, a cover for each game and a picture for each console. This release is about how you get them there.
+
+Until now the list of games and the covers had to be made with a Python script on a computer, which is not something everybody wants to do. From this version you do not need the script. There are two ways to do it, and you can use one, the other, or both.
+
+### Way 1: the Easy menu setup page
+
+#### 👉 <https://florin-byte.github.io/retrobub-firmware/web/card/>
+
+This is a web page. It looks at the games that are already on your SD card and makes what the Easy menu needs: the list of games, a cover for every game and a picture for every console. That is all it does. It does not put games or cores on the card, it does not format the card, and your games and saves stay exactly where they are.
+
+You need a computer with Chrome or Edge, and the SD card in that computer. It does not work on a phone, in Safari or in Firefox.
+
+Put the card in the computer and open the link. In step 1 choose the SD card. In step 3 choose your board, rev2 or rev4. Then press Prepare card and wait until it says the card is ready. The page finds your games and downloads the covers for you (they come from libretro-thumbnails). On my card, with 1,081 games, it took a minute and a half and it found covers for 872 of them. Put the card back in the console and open Games or Consoles.
+
+Keep the link. Every time you add games you come back to the same page and press the same button. It remembers what it did last time and only works on the new games.
+
+### Way 2: Scan card for games, on the console
+
+This one needs no computer. On the console go to Tools, choose Scan card for games and press A.
+
+![Tools, Scan card for games](docs/rev2/img/scan-start.png)
+
+The console goes through the card and makes the list of games. For my 1,081 games it takes 12 seconds. After that, the games you copied to the card show up in the Easy menu.
+
+The console has no internet, so it cannot download covers. What it can do is make covers from pictures that you put on the card yourself. This is how.
+
+A cover is a PNG picture with the same name as the game, in the same folder as the game:
+
+    roms/gba/Advance Wars (USA).gba     the game
+    roms/gba/Advance Wars (USA).png     its cover
+
+If you do not want pictures mixed with your games, make a folder named `Imgs` in the same place and put them there:
+
+    roms/gba/Advance Wars (USA).gba
+    roms/gba/Imgs/Advance Wars (USA).png
+
+For a game on a disc, use the name of its `.cue` or `.chd` file. The picture has to be a PNG; the console cannot read JPG (the page from Way 1 can). Any shape is fine. Around 500 pixels on the long side is plenty, and it should not be wider than 1,000 pixels.
+
+You can give a console its own picture in the same way. Put a PNG in the folder `games/consoles` on the card, named with the short name you see next to a game in the list (GBA, SNES, MD and so on):
+
+    games/consoles/GBA.png
+
+Use a drawing of the console on a transparent background, so it looks like the others.
+
+Then run Scan card for games. After the list is done the console makes the pictures, one by one, about 2.5 seconds each, and it tells you how far it is. You can press B to stop; what it made stays, and the next scan goes on from there. A game that already has a cover is skipped, so scanning again after you add a few games is quick.
+
+![The scan making covers, and the result](docs/rev2/img/scan-covers.png)
+
+### Which one should I use?
+
+Use the page the first time, or when you have many games: it finds the covers for you and it is much faster. Use the scan on the console when you added a few games and you do not have a computer near you, or when you already have your own pictures. Both write the same files on the card, so nothing breaks if you mix them. The only limit of the console is 3,072 games; above that it tells you, and you use the page.
+
+### If you update from v0.7.0, open the page once
+
+In v0.7.0 the pictures of the consoles were inside the firmware. Now they are on the SD card, so you can change them. This means that right after the update every console shows the same general picture, the one on the right below. Open the setup page once, press Prepare card, and each console gets its picture back.
+
+![A console with its picture, and the general picture](docs/rev2/img/console-picture.png)
+
+### Also new
+
+In the setup page you can replace the picture of any console with one of your own: in step 3, Choose my own picture. Remove my picture brings the standard one back.
+
+You can make your own colors for the menus. A small text file on the card, `/settings/theme.txt`, adds one more choice in Settings, Theme, named Card. Two lines are enough to start: `bg = #102030` and `text = #F0F0F0`. [docs/rev2/THEME.md](docs/rev2/THEME.md) has the full list of colors and an example to copy.
+
+The About screen now says Retro Bub and its version, next to the version of the Game Bub firmware it is based on.
+
+### Fixed
+
+After you played a game, the covers and the console pictures sometimes came late in the menus, or did not come at all when you moved fast. It did not happen every time. Reading the SD card in the menus could become five times slower after a game. Now it stays fast.
+
+### For the Dreamcast core
+
+The [Dreamcast core](https://github.com/florin-byte/gamebub-dreamcast) needs this firmware. This version brings what the core asks for: GD-ROM discs (a `.chd`, or a Redump `.cue`), the right date and time for the Dreamcast BIOS, and CHD discs that read faster.
+
+### How to install
+
+On rev4, copy `retrobub-firmware-rev4.uf2` to the console in DFU mode, the same way as with Eli's updates. On rev2, use `retrobub-firmware-rev2-espflash.zip` and follow the README inside it; take the full backup it describes first. More under [Install](#install). If the folder `system` on your card has `boot.bit.hs`, `gameboy.bit.hs` or `gba.bit.hs` from an older package, move them away, because the console uses them instead of the ones in the firmware.
+
+Boot, Game Boy, Game Boy Color, Game Boy Advance and the Dual Core Link files are the same as in v0.5.0. If you have them, keep them.
+
+### What I tested
+
+I ran the rev2 firmware on both my consoles: the scan, the pictures, both menus, and big Dreamcast and Saturn games from CHD. The setup page I used in Chrome on a Mac; I have not tried it on Windows yet. I do not have a rev4, so the rev4 file is built from the same source but I have not run it. If you try it, tell me how it goes.
+
+### Credits
+
+The standard console pictures are from [KyleBing/retro-game-console-icons](https://github.com/KyleBing/retro-game-console-icons) (CC BY 4.0). Thanks to Eli Lipsitz, to ModRetro for the open Chromatic link protocol, and to the contributors credited in THIRD-PARTY.md. No games, BIOS or saves are included.
+
+Where to put your own pictures, with all the details: [docs/rev2/CARD_ART.md](docs/rev2/CARD_ART.md).
 
 ## Update v0.7.0 (15 Dec 2026)
 

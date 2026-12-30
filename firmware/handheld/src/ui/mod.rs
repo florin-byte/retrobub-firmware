@@ -1,4 +1,5 @@
 pub mod buttons;
+mod card_theme;
 mod cheats_data;
 pub mod cheats_page;
 pub mod chrome;
@@ -15,6 +16,11 @@ pub mod game_screen;
 pub mod console_art;
 pub mod cores_screen;
 pub mod games_index;
+pub mod games_scan;
+pub(crate) use state::scan_games;
+
+pub static SCAN_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static SCAN_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub mod games_screen;
 pub mod info_screen;
 pub mod main_menu_screen;
@@ -109,11 +115,13 @@ pub enum Message {
     /// Take a UI screenshot
     Screenshot,
     /// GB-355: the picture the card has for a console, or none (see `state::cores_picture_fill`)
-    ConsolePicture { index: usize, picture: Option<(usize, usize, Vec<u16>)>, games: Option<u32> },
+    ConsolePicture { index: usize, turn: u32, px: Vec<u16>, size: Option<(usize, usize)>, games: Option<Option<u32>> },
     /// GB-368: the worker's answers to the Games screen (see `state/games.rs`)
     GamesOpened(u32, state::GamesOpened),
     GamesLoaded(u32, games_screen::Loaded),
     GamesRunFailed,
+    ScanProgress(games_scan::Progress),
+    ScanFinished(Result<games_scan::Summary, games_scan::Error>),
     /// Core info listing
     CoreList(Vec<crate::core::CoreListEntry>),
     /// Open core file selection screen
@@ -269,6 +277,13 @@ pub struct UI {
 
 impl UI {
     pub fn init(device: &mut Device) -> &'static mut Self {
+        // GB-434: Device::init has mounted the card; load once before choosing logo colors.
+        card_theme::init(device.sdcard.is_some());
+        if device.sdcard.is_some() {
+            if let Err(error) = games_scan::recover(std::path::Path::new("/sdcard")) {
+                log::warn!("Games index recovery failed: {error}");
+            }
+        }
         // Same row as the logo of the main menu (status bar 16 + padding 4 + centering 22, see
         // main_menu_screen.rs), so that the logo does not move when the UI takes over.
         device
@@ -354,6 +369,9 @@ impl UI {
                 let is_dimmed = self.is_dimmed.clone();
                 self.idle_timer
                     .start(TimerMode::SingleShot, timeout, move || {
+                        if SCAN_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
+                            return;
+                        }
                         if kvs::keys::SETUP_STAGE.get().unwrap_or_default() == 0 {
                             worker::send(worker::Message::IdleTimerExpired);
                             return;
@@ -381,7 +399,10 @@ impl UI {
             ButtonEvent::Pressed(button, repeat) => (button, true, repeat),
             ButtonEvent::Released(button) => (button, false, false),
         };
-        if button == Button::Power || self.late_presses.keep(button as usize, pressed, repeat, late) {
+        let keep = button == Button::Power || self.late_presses.keep(button as usize, pressed, repeat, late);
+        #[cfg(feature = "scan-probe")]
+        crate::scan_probe::event(if keep { b'B' } else { b'D' }, button as u32, pressed as u32 | (repeat as u32) << 1);
+        if keep {
             self.handle_button_event(event);
         }
     }
@@ -550,6 +571,11 @@ impl UI {
                     crate::link::log_memory("game-cheats");
                 }
                 let render_duration = render_start.elapsed();
+                #[cfg(feature = "scan-probe")]
+                {
+                    let (selected, ready) = cores_screen::with(|s| s.pictures_ready());
+                    crate::scan_probe::event(b'R', render_duration.as_millis() as u32, ready | (selected as u32) << 3);
+                }
                 log::info!("Render + display {}ms", render_duration.as_millis() as u32,);
             }
 
@@ -610,11 +636,25 @@ impl UI {
             }
             Message::GamesLoaded(turn, loaded) => state::games_loaded(turn, loaded),
             Message::GamesRunFailed => state::games_run_failed(),
-            Message::ConsolePicture { index, picture, games } => {
+            Message::ScanProgress(progress) => {
+                tools_screen::with(|s| s.scan_progress(progress));
+                self.reset_idle_timer();
+            }
+            Message::ScanFinished(result) => {
+                self.reset_idle_timer();
+                SCAN_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+                cores_screen::with(|s| s.invalidate_index());
+                tools_screen::with(|s| s.scan_finished(result));
+            }
+            Message::ConsolePicture { index, turn, px, size, games } => {
                 cores_screen::with(|s| {
-                    s.set_games(index, games);
-                    s.set_picture(index, picture);
+                    if let Some(games) = games {
+                        s.set_games(index, games);
+                    }
+                    s.set_picture(index, turn, px, size);
                 });
+                #[cfg(feature = "scan-probe")]
+                crate::scan_probe::event(b'A', index as u32, 0);
             }
             Message::FatalError(error) => {
                 // The game screen is left without being closed.

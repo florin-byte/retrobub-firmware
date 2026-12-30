@@ -72,7 +72,7 @@ pub enum Message {
     /// Fetch the list of cores
     FetchCoreList,
     /// GB-355: read the picture the card has for a console (its place in the list, the core's id)
-    ConsolePicture { index: usize, id: String },
+    ConsolePicture { wanted: crate::ui::cores_screen::WantedPicture, id: arrayvec::ArrayString<32>, count: bool },
     /// Start running a core (ID)
     RunCore(String),
     /// GB-368: the Games screen's card: open the index, read what the screen misses, close,
@@ -80,6 +80,7 @@ pub enum Message {
     GamesOpen(u32, Option<String>),
     GamesRead(u32, crate::ui::games_screen::Wanted),
     GamesClose,
+    ScanGames,
     GamesRun(u32),
     /// GB-392: a game of the index is a favorite, or not any more.
     GamesFavorite(u32, bool),
@@ -123,6 +124,17 @@ pub fn start() {
     let (sender, receiver) = mpsc::channel::<Message>();
     SENDER.set(sender).expect("Worker already initialized");
 
+    // GB-434: the worker is tied to the second core, the UI thread ("main") runs on the first.
+    // Left free, the worker was tied by the system to whichever core it was on the first time it
+    // used floating point (ESP-IDF does this to every task): measured on the console, after a game
+    // it sat on the UI's core with the other core idle, and read from the card only between frames.
+    use esp_idf_svc::hal::{cpu::Core, task::thread::ThreadSpawnConfiguration};
+    // What this thread had set stays for the threads started after the worker.
+    let usual = ThreadSpawnConfiguration::get().unwrap_or_default();
+    let tied = ThreadSpawnConfiguration { pin_to_core: Some(Core::Core1), ..ThreadSpawnConfiguration::default() };
+    if let Err(error) = tied.set() {
+        log::warn!("worker: not tied to a core: {error}");
+    }
     // TODO: look into reducing stack usage
     std::thread::Builder::new()
         .name("Worker".to_string())
@@ -146,6 +158,8 @@ pub fn start() {
             }
         })
         .unwrap();
+    // The threads started after this one are as before.
+    let _ = usual.set();
 }
 
 static SENDER: OnceLock<mpsc::Sender<Message>> = OnceLock::new();
@@ -154,7 +168,14 @@ fn dispatch(message: Message) {
     match message {
         Message::LinkStart => crate::link::start(),
         Message::LinkStop => crate::link::stop(),
-        Message::LinkMemory(point) => crate::link::log_memory_now(point),
+        Message::LinkMemory(point) => {
+            crate::link::log_memory_now(point);
+            // GB-434: the measurements for the scan, in test images only.
+            #[cfg(feature = "scan-probe")]
+            if point == "scan-probe" {
+                crate::scan_probe::run();
+            }
+        }
         Message::FpgaIrq(irq_mask) => {
             if (irq_mask & fpga::Irq::ModuleVblank.as_flag()) != 0 {
                 // Module vblank
@@ -216,6 +237,9 @@ fn dispatch(message: Message) {
             crate::power::PowerManager::lock().refresh();
         }
         Message::IdleTimerExpired => {
+            if ui::SCAN_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
             // If the idle timer expires during setup, just power off.
             let setup_stage = kvs::keys::SETUP_STAGE.get().unwrap_or_default();
             if setup_stage == 0 {
@@ -229,10 +253,11 @@ fn dispatch(message: Message) {
             Device::lock().power_off();
         }
         Message::FetchCoreList => CoreManager::lock().list_cores(),
-        Message::ConsolePicture { index, id } => ui::cores_picture_read(index, &id),
+        Message::ConsolePicture { wanted, id, count } => ui::cores_picture_read(wanted, &id, count),
         Message::RunCore(id) => CoreManager::lock().run_core(&id, false),
         Message::GamesOpen(turn, console) => ui::games_worker_open(turn, console),
         Message::GamesRead(turn, wanted) => ui::games_worker_read(turn, wanted),
+        Message::ScanGames => ui::scan_games(),
         Message::GamesClose => ui::games_worker_close(),
         Message::GamesFavorite(game, on) => ui::games_worker_favorite(game, on),
         Message::GamesRun(game) => {

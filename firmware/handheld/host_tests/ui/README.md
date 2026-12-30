@@ -28,6 +28,14 @@ built):
 (`x86_64-pc-windows-msvc` on Windows.) The pictures do not depend on the computer: nothing of the
 build host goes into them. `cargo test` runs the unit tests of the UI modules.
 
+GB-434e also compiles the allocation-bounded card scanner unchanged. Its fixture index in
+`assets/games_scan_fixture.rbg` is the committed Python witness; when the approved games Python
+venv exists, tests compare against a fresh script run as well. The ignored test copies only names
+and core/CUE text from the GB-419 card snapshot, never ROM payloads or covers. The 5,000-game test
+uses the harness allocator and excludes only `read_dir`/directory iteration and `file_name` internals
+when counting the scanner's own two allocations. Unicode tables can be regenerated with
+`assets/generate_games_scan_tables.py` using that same Python venv.
+
 Options after `--`:
 
 - `--compare host_tests/ui/reference` compares the hashes with `reference.txt` in that folder, prints

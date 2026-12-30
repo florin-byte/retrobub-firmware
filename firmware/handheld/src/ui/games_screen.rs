@@ -15,6 +15,9 @@ use std::io::{Read, Seek};
 use super::draw::{corner, Pixel, Rect, Span, StackStr, FONT10, FONT12, FONT12B};
 use super::game_screen::Key;
 use super::games_index::{self, ConsoleList, Found, Game, Index, Thumbs, NO_THUMB};
+
+/// GB-434: where the page that prepares the card is (`web/card`), as shown to the user.
+const CARD_PAGE: &str = "florin-byte.github.io/retrobub-firmware";
 use super::list::{marquee, List, MARQUEE_STEP_MS};
 use super::widgets::{self, Areas, Colors, LINE, PILL, STATUS};
 
@@ -1044,7 +1047,7 @@ impl GamesScreen {
             What::Missing => {
                 let area = self.area();
                 let top = area.y + (area.h - PILL - 3 * LINE) / 2;
-                for (i, text) in ["No game list on the card.", "Make it on a computer with", "make_games_index.py"].iter().enumerate() {
+                for (i, text) in ["No game list on the card.", "Make it on a computer, at", CARD_PAGE].iter().enumerate() {
                     span.text_middle(&FONT12, area.x, area.w, top + i as i32 * LINE, text, if i == 0 { c.fg } else { c.text_secondary }, area);
                 }
                 widgets::pill_hints(span, c, self.screen, &[("B", "Back")], &[]);

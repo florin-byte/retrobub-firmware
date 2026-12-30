@@ -57,6 +57,10 @@ TrimUI series), licensed under CC BY 4.0. Changes: the files were renamed after 
 MS -> SMS, PS -> PSX, ARCADE -> Other; DC is unchanged) and, for the firmware, scaled down to fit 96 x 64 with 15-bit color.
 `Jaguar.png` is not from that set: it is Florin's, drawn by `scripts/rev2/draw_jaguar_icon.py`, GPL-3.0-only.
 
+The standard console pictures of the card page (`web/card/icons/*.png`, written to a user's card as
+`games/consoles/*.rbi`) are from the same collection and commit, copied unchanged, CC BY 4.0; `JAGUAR.png` there is
+the project's own. See `web/card/icons/README.md`; `scripts/rev2/update_console_icons.py` refreshes them.
+
 ## Not included
 
 No BIOS (Game Boy / Game Boy Color / Game Boy Advance boot ROMs) and no games.

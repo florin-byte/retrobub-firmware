@@ -8,8 +8,11 @@ use super::game_screen::Key;
 use super::list::thumb;
 use super::widgets::{self, Colors, Dirty, BTN_B, GAP, HINT, LINE, STATUS};
 
-const TITLE: &str = "Game Bub™  -  gamebub.net";
-const LEGAL: &str = "Game Bub™ is a trademark of Second Bedroom LLC.\n\nGame Bub is open-source hardware and software. For full license information, including open-source libraries and subcomponents, visit docs.gamebub.net.";
+const TITLE: &str = "Retro Bub firmware";
+/// The version of this firmware. The package's version stays that of the official firmware it is
+/// based on: the link between consoles and the check after an update read that one.
+pub const RETRO_BUB_VERSION: &str = "0.8.0";
+const LEGAL: &str = "Retro Bub is an unofficial firmware for Game Bub, by florin-byte. It is not made or supported by Second Bedroom LLC.\n\nBased on the official Game Bub firmware by Eli Lipsitz.\n\nGame Bub™ is a trademark of Second Bedroom LLC.\n\nOpen source, GPL-3.0. Source, licenses and credits: retrobub-firmware at github.com/florin-byte";
 /// How far a press of up or down moves the About page.
 const STEP: i32 = 4;
 
@@ -41,6 +44,9 @@ pub struct InfoScreen {
     which: Which,
     screen: Rect,
     about: About,
+    /// "Retro Bub 0.8.0" and "Game Bub 1.1.0", made when the page opens.
+    ours: String,
+    based: String,
     /// Pixels of the About page above the top of its window.
     scroll: i32,
     error: String,
@@ -53,6 +59,8 @@ impl InfoScreen {
             which: Which::None,
             screen: Rect::new(0, 0, 0, 0),
             about: About { serial: String::new(), hardware: String::new(), firmware: String::new(), dock: None },
+            ours: String::new(),
+            based: String::new(),
             scroll: 0,
             error: String::new(),
             dirty: Dirty::new(),
@@ -91,7 +99,9 @@ impl InfoScreen {
     }
 
     pub fn set_about(&mut self, about: About) {
-        if self.about != about {
+        if self.about != about || self.ours.is_empty() {
+            self.ours = format!("Retro Bub {RETRO_BUB_VERSION}");
+            self.based = format!("Game Bub {}", about.firmware);
             self.about = about;
             self.scroll = self.scroll.min(self.scroll_max());
             self.mark_all();
@@ -156,14 +166,15 @@ impl InfoScreen {
         Rect::new(c.x + 2, c.y + 2, c.w - 8, c.h - 4)
     }
 
-    /// The lines about the console: 3, or 5 in a dock.
-    fn facts(&self) -> [(&'static str, &str); 5] {
+    /// The lines about the console: 4, or 6 in a dock.
+    fn facts(&self) -> [(&'static str, &str); 6] {
         let (dock_serial, dock_firmware) =
             self.about.dock.as_ref().map_or(("", ""), |(serial, firmware)| (serial.as_str(), firmware.as_str()));
         [
             ("Device serial:", self.about.serial.as_str()),
             ("Hardware version:", self.about.hardware.as_str()),
-            ("Firmware version:", self.about.firmware.as_str()),
+            ("Firmware version:", self.ours.as_str()),
+            ("Based on:", self.based.as_str()),
             ("Dock serial:", dock_serial),
             ("Dock firmware version:", dock_firmware),
         ]
@@ -171,9 +182,9 @@ impl InfoScreen {
 
     fn fact_count(&self) -> i32 {
         if self.about.dock.is_some() {
-            5
+            6
         } else {
-            3
+            4
         }
     }
 

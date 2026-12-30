@@ -1,8 +1,8 @@
 # The games index on the SD card
 
 The "Games" screen of the Retro Bub firmware lists every game on the card in one list, whatever
-console it is for, with its box art, and starts the chosen game directly. The firmware does not scan
-the card for this: it reads an index that a script writes on a computer
+console it is for, with its box art, and starts the chosen game directly. It reads an index made by
+Tools, **Scan card for games**, the [Easy menu setup page](../../web/card/README.md), or the computer script
 (`scripts/rev2/make_games_index.py`). The console only ever reads the page of the list that is on
 screen, so the length of the list costs it no memory.
 
@@ -10,15 +10,40 @@ Everything is in the folder `/games` of the card:
 
 | file | written by | what |
 | --- | --- | --- |
-| `index.rbg` | the script | the list of games, sorted |
-| `thumbs.rbt` | the script | the box art, one small picture per game that has one |
-| `consoles/<core id>.rbi` | the script (optional) | the picture of a console the firmware has none of |
+| `index.rbg` | the scanner, web page or script | the list of games, sorted |
+| `thumbs.rbt` | the scanner, web page or script | the box art, one small picture per game that has one |
+| `consoles/<core id>.rbi` | the scanner, web page or script | the picture of a console |
 | `recent.txt` | the firmware | the games played last |
 | `favorites.txt` | the firmware | the games marked with X |
 
 All numbers are little-endian. Texts are UTF-8, padded with zero bytes to their fixed length, and hold
 only ASCII, U+0020..U+007E (the script drops an accent to its base letter, "Pokémon" becomes
 "Pokemon", and writes `?` for any other character).
+
+## Scanning on the console
+
+Tools, Scan card for games, then A. The console goes through the card with the same rules as the script (which
+core plays a file, discs, titles, the order), writes the list, and the Games screen and the Easy menu use it at
+once. `recent.txt` and `favorites.txt` are not changed. A game keeps the cover it had.
+
+When the list is in place the same scan makes the pictures that are missing, from PNG files already on the card:
+a cover for every game without one and a picture for every console without one. Where the files go and how long
+it takes is in [CARD_ART.md](CARD_ART.md). B stops it (the button says Stop by then): the list is complete, the
+covers made so far stay, and the next scan goes on with the rest.
+
+The console has little memory, so the scan has limits. It can handle 3,072 games, because the games are sorted in
+memory; above that it stops with "Too many games for a scan", the list on the card stays as it was, and the setup page
+or the script makes the list instead. A path longer than 255 bytes, or a name that is not UTF-8, is left out. A folder
+under `/cores` without a `core.json` is ignored. And if there is no memory for the picture decoder, the scan ends with
+the list alone.
+
+The memory it uses is taken once at the start and given back at the end; nothing is taken per game or per folder.
+The paths wait in a temporary file on the card, `/games/scan.tmp/pool`, which is removed afterwards.
+
+What happens if the power goes: the new list is written next to the old one (`index.rbg.new`) and the old one is
+kept as `index.rbg.old` until the new one has its name. FAT cannot swap two names in one step, so a power loss at
+the wrong moment can leave only the backup; the firmware puts it back at the next start. A cover is added to
+`thumbs.rbt` and counted there before its game points to it, so at most the cover being made is lost.
 
 ## `index.rbg`
 
@@ -108,24 +133,23 @@ One picture, shown for the core in the list of cores:
     6   2   height
     8       width*height pixels, as above
 
-The firmware carries the pictures of the consoles it knows (`firmware/handheld/res/consoles`, made
-from `assets/consoles` by `scripts/rev2/make_console_icons.py`): flat icons made to be read at 96 x 64,
-a handheld as itself and a home console as its controller. They are read from the flash, take no
-memory, and the card is not asked for them. Where they come from and their license:
-`THIRD-PARTY.md`.
+The firmware looks for a core's picture on the card, in this order:
 
-Only for a core the firmware does not know is a picture looked for on the card:
-`/cores/<core id>/icon.rbi` first, then `/games/consoles/<core id>.rbi`, of at most 96 x 64 on rev2
-and 192 x 128 on rev4 (a larger one is not shown). The script makes the second kind from the
-pictures in `--consoles-dir` (PNG, WebP or JPEG), named after the core's id (`Someone.Else.png`), its
-last part (`Else.png`) or its tag: the picture is trimmed to the console, scaled to fit
-`--console-size` (96x64 unless given) and what is around the console becomes transparent, also when
-the file has a flat background instead of transparency. Without one, such a core gets the picture of
-an arcade cabinet. Its neighbors in the row always show the firmware's pictures.
+1. `/games/consoles/<core id>.rbi`: the one the setup page, the scan or the script made, or your own;
+2. `/cores/<core id>/icon.rbi`: one that the core brings with it.
+
+It can be at most 96 x 64 on rev2 and 192 x 128 on rev4; a larger one is not shown. Without either file the core
+gets the one picture the firmware has, an arcade cabinet (`firmware/handheld/res/consoles/Other.rbi`).
+
+The setup page puts a standard picture there for every console it knows, and takes your own PNG instead if you
+give it one; see [CARD_ART.md](CARD_ART.md). The script makes them from the pictures in `--consoles-dir` (PNG,
+WebP or JPEG), named after the core's id (`Someone.Else.png`), its last part (`Else.png`) or its tag: the picture
+is trimmed to the console, scaled to fit `--console-size` (96x64 unless given) and what is around the console
+becomes transparent, also when the file has a flat background instead of transparency.
 
 Under the console's name the Easy menu shows the year it came out (a table in the firmware,
 `ui/console_art.rs`) and how many games the index lists for its core: "Released 1989 · 312 games".
-Each part is shown only when known: a core the firmware does not know has no year, and without an
+Each part is shown only when known: a console the firmware has no year for shows none, and without an
 index, or without games for the core, there is no count.
 
 ## `recent.txt`

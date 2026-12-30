@@ -1,0 +1,56 @@
+core|Retro-Bub.MD|Retro-Bub.MD|bin,md
+core|Retro-Bub.SMS|Retro-Bub.SMS|bin,sms
+core|Retro-Bub.Saturn|Retro-Bub.Saturn|cue,bin,iso,chd
+core|Someone.Extra|Someone.Extra|xyz
+file|roms/gb/The Adventure (USA).gb
+file|roms/gb/Dr. Mario (World).gb
+file|roms/gb/Super Mario Land (Europe).gb
+file|roms/gb/Pokémon (USA).gb
+file|roms/gb/日本語.gb
+file|roms/gb/123.gb
+file|roms/gb/!Bang.gb
+file|roms/gb/The  Tetris.gb
+file|roms/gb/Double (USA) [Rev 1].gb
+file|roms/gb/Double (Europe) [Rev 1].gb
+file|roms/gb/Parts (USA).gb
+file|roms/gb/Parts (USA) [Rev 1].gb
+file|roms/gb/Truncated AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA (USA).gb
+file|roms/gb/Truncated AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA (Europe).gb
+file|roms/gb/Same.gb
+file|another/Same.gb
+file|roms/gbc/Same.gbc
+file|roms/gba/The Legend of Zelda.gba
+file|roms/gba/Yoshi's Island.gba
+file|roms/gba/The Mario (USA).gba
+file|roms/gba/Supermario.gba
+file|roms/gba/A [bad [nested]].gba
+file|roms/gb/Éclair.gb
+file|roms/gb/Éclair (France).gb
+file|roms/gb/한글.gb
+file|roms/gb/ﬁnal.gb
+file|roms/gb/.hidden.gb
+file|.hidden/Secret.gb
+file|roms/System data/Secret.gb
+file|roms/GAMES/Secret.gb
+file|settings/Secret.gb
+file|cheats/Secret.gb
+file|games/scan.tmp/Secret.gb
+file|roms/SMS/Sonic.bin
+file|roms/megadrive/Sonic.bin
+file|roms/sms/genesis/Nearest.bin
+file|roms/Unassigned.bin
+file|roms/SMS/Normal.SMS
+file|roms/saturn/Disc (Europe).CUE
+file|roms/saturn/Track 01.BIN
+file|roms/saturn/Extra.chd
+file|roms/saturn/Independent.iso
+file|roms/saturn/Independent.bin
+file|roms/saturn/Other.cue
+cue|roms/saturn/Disc (Europe).CUE|FILE "sub\track 01.bin" BINARY
+cue|roms/saturn/Other.cue|file "missing.bin" BINARY
+file|roms/saturn/empty/Empty.cue
+file|roms/saturn/empty/Hidden.bin
+file|roms/saturn/empty/Hidden.iso
+file|roms/Other.xyz
+file|roms/State.sav
+file|roms/.gba

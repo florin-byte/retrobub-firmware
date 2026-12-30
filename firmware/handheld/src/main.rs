@@ -23,6 +23,8 @@ mod kvs;
 mod led;
 pub mod link;
 mod power;
+#[cfg(feature = "scan-probe")]
+mod scan_probe;
 pub mod ui;
 mod util;
 mod worker;
@@ -89,6 +91,8 @@ fn init() -> anyhow::Result<&'static mut UI> {
     // Proceed to initialize device.
     Device::init(board)?;
     heap_map::stage("device");
+    #[cfg(feature = "scan-probe")]
+    scan_probe::point("after Device::init");
     let mut device = Device::lock();
     if device.sdcard.is_none() {
         log::warn!("Failed to mount SD card");
@@ -98,6 +102,8 @@ fn init() -> anyhow::Result<&'static mut UI> {
     // Setup workers.
     worker::start();
     heap_map::stage("worker");
+    #[cfg(feature = "scan-probe")]
+    scan_probe::point("after worker::start");
     link::log_memory("boot-before-radio");
     power::PowerManager::start(&mut device);
 

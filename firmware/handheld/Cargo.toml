@@ -29,6 +29,7 @@ trim-paths = "object"
 fast-link-spi = []
 link-diag = ["fast-link-spi"] # Boot-time wireless console diagnostic; opt-in only
 link-bench = ["link-diag"] # Explicit radio-only measurement image; no game bridge
+scan-probe = [] # GB-434: card and memory measurements when Tools is opened; test images only
 default = ["std", "embassy", "esp-idf-svc/native"]
 rev1 = ["has_io_expander", "has_ili9488", "has_max17048"]  # Build for handheld revision 1
 rev2 = ["has_io_expander", "has_ili9488", "has_max17048"]  # Build for handheld revision 2
