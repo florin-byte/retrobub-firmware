@@ -112,6 +112,14 @@ If you come from v0.7.0 or older, use the setup page once and choose your board 
 
 Boot, Game Boy, Game Boy Color, Game Boy Advance and the Dual Core Link files are the same as in v0.5.0. If you have them, keep them.
 
+### What are the retrobub-dualcore files?
+
+They are only for Dual Core Link, a way to play Game Boy, Game Boy Color and Game Boy Advance link games with another Game Bub over the air. Each console runs the games of both players and only the buttons travel over the air, so the game runs at full speed. For this the console needs a second Game Boy or Game Boy Advance core, and that one does not fit inside it, so it stays on the SD card.
+
+If you want to use it, take `retrobub-dualcore-rev2.zip` or `retrobub-dualcore-rev4.zip`, the one for your board, and copy the two files from it to the folder `system` on the card. Do this on both consoles. Then tick Dual Core Link in Settings, in the Core section of GB / GBC or GBA. From then on, when you start a game, the console asks you: Play or Dual Core Link.
+
+If you do not want it, you do not need these files. Everything else works without them, also the normal Wireless link.
+
 ### What I tested
 
 I use the rev2 firmware on my console, with my 1,300 games. I do not have a rev4, so the rev4 file is built from the same source but I have not run it. The rev4 has a bigger screen, so more lists fit on it at once. If you try it, tell me how it goes.
