@@ -1671,7 +1671,7 @@ mod tests {
     fn every_line_is_drawn_inside_the_screen() {
         let colors = Colors {
             bg: 0u8, surface: 1, surface_alt: 2, highlight: 3, border: 4, border_dim: 5, text: 6, text_dim: 7,
-            text_secondary: 8, icon: 9, fg: 10, fg_highlight: 11, fg_surface: 12,
+            text_secondary: 8, icon: 9, fg: 10, fg_highlight: 11, fg_surface: 12, fg_accent: 27,
             logo_face: 13, logo_shadow: 14, fg_rgba: [15, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
             border_rgb: [23, 0, 0], surface_rgb: [24, 0, 0], track_rgb: [25, 0, 0], level_rgb: [26, 0, 0],
         };

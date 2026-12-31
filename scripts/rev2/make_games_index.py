@@ -29,13 +29,21 @@ TAGS = dict(zip(
      "Retro-Bub.Dreamcast"],
     ["GB", "GBA", "SMS", "GG", "LYNX", "MD", "SNES", "NES", "SAT", "JAG", "DC"],
 ))
+# The folders of a console, by its tag: letters and digits only.
 FOLDERS = {
-    "GB": {"gb", "gameboy"}, "GBC": {"gbc", "gameboycolor"},
-    "GBA": {"gba", "gameboyadvance"}, "SMS": {"sms", "mastersystem"},
-    "GG": {"gg", "gamegear"}, "MD": {"md", "megadrive", "genesis"},
-    "SAT": {"saturn"}, "JAG": {"jaguar"}, "SNES": {"snes"},
-    "NES": {"nes"}, "LYNX": {"lynx"}, "PSX": {"psx", "ps1", "playstation"},
-    "DC": {"dreamcast", "dc"},
+    "GB": {"gb", "gameboy"}, "GBC": {"gbc", "gameboycolor"}, "GBA": {"gba", "gameboyadvance"},
+    "SMS": {"sms", "mastersystem"}, "GG": {"gg", "gamegear"}, "MD": {"md", "megadrive", "genesis"},
+    "SAT": {"saturn"}, "JAG": {"jaguar"}, "SNES": {"snes", "supernintendo", "superfamicom"},
+    "NES": {"nes", "famicom"}, "LYNX": {"lynx"}, "PSX": {"psx", "ps1", "playstation"},
+    "DC": {"dreamcast", "dc"}, "MEGA": {"megadrive", "md", "genesis"}, "N64": {"n64", "nintendo64"},
+    "2600": {"2600", "atari2600", "a2600", "vcs"}, "3DO": {"3do"}, "COLE": {"colecovision", "coleco"},
+    "WOND": {"wonderswan", "wonderswancolor", "ws", "wsc"},
+    "NGPC": {"ngpc", "ngp", "neogeopocket", "neogeopocketcolor"},
+    "PCEN": {"pcengine", "pcenginecd", "pce", "pcecd", "turbografx", "turbografx16", "tg16", "turbografxcd"},
+    "NEOG": {"neogeo", "neogeoaes", "neogeomvs"}, "CPS1": {"cps1", "cps15"}, "CPS2": {"cps2"},
+    "MINI": {"minimig", "minimig040", "amiga"}, "APPL": {"appleiigs", "apple2gs"},
+    "MACL": {"maclc", "mac", "macintosh"}, "SEGA": {"segasys1", "segasystem1"},
+    "TAIT": {"taitoasuka", "taito"}, "PICO": {"pico8"}, "SG10": {"sg1000"},
 }
 LIBRETRO = {
     ("Game-Bub.GB", "GB"): "Nintendo - Game Boy",
@@ -74,6 +82,262 @@ class Game:
     title: str = ""
     key: str = ""
     thumb: int = NO_THUMB
+    genres: int = 0
+    arcade: int = 0
+
+
+GENRES_TABLE = Path(__file__).resolve().parents[2] / "web/card/lib/genres.rbn"
+GENRES = ["Platformer", "Action", "Adventure", "RPG", "Strategy", "Puzzle", "Racing", "Sports", "Fighting",
+          "Beat 'em up", "Shooter", "Simulation", "Pinball", "Board & cards", "Music", "Arcade Classics"]
+ARCADE = 16
+# What an entry of the table is for: LISTS.md.
+IS_ARCADE, WHOLE, START, TITLE = 1, 2, 4, 8
+FOLDER_GENRES = [("arcade classic", (ARCADE,)), ("platform", (1,)), ("puzzle", (6,)), ("shooter", (11,)),
+                 ("rpg", (4, 5)), ("racing", (8, 7)), ("fighting", (9, 10)),
+                 ("pinball", (13,)), ("action adventure", (2, 3))]
+ROMAN = dict(zip("ii iii iv vi vii viii ix xi xii xiii".split(), "2 3 4 6 7 8 9 11 12 13".split()))
+DROP = {"the", "a", "an", "version"}
+TAIL = {"demo", "hack", "test", "probe", "beta", "proto", "prototype", "english", "disc", "disk", "cd", "unl",
+        "32x", "jap"}
+PREFIXES = [p.split() for p in ["classic nes series", "classic nes", "famicom mini", "disney pixar", "disneys", "disney"]]
+DISCS = {"cue", "chd", "gdi", "bin", "iso", "ccd", "cdi", "img"}
+
+
+def file_stem(name):
+    name = name.rsplit("/", 1)[-1]
+    return name.rsplit(".", 1)[0] if "." in name else name
+
+
+def genre_words(name):
+    """The words of a title (LISTS.md): (word as written, word of the key, part of the title)."""
+    name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    name = re.sub(r"[\(\[].*?[\)\]]", "", name)
+    name = name.split(" # ", 1)[0]
+    name = re.sub(r"^[0-9]{3} (?=[a-z])", "", name)
+    name = re.split(r"\bv?[0-9]\.[0-9]+\b", name, maxsplit=1)[0]
+    name = name.replace("'", "")
+    words = []
+    for part, text in enumerate(re.split(r" [-~/] |[:_] ", name)):
+        found = re.findall(r"[a-z0-9]+|&", text)
+        for prefix in PREFIXES:
+            if found[:len(prefix)] == prefix:
+                found = found[len(prefix):]
+                break
+        words += [(word, part) for word in found]
+    result = []
+    for word, part in words:
+        word = "and" if word == "&" else word
+        key = "" if word in DROP else ROMAN.get(word, word).replace("s", "")
+        if key:
+            result.append((word, key, part))
+    return result
+
+
+def genre_key(name, filename=True):
+    return "".join(key for _, key, _ in genre_words(file_stem(name) if filename else name))
+
+
+def genre_hash(key):
+    value = 2166136261
+    for byte in key.encode("ascii"):
+        value = ((value ^ byte) * 16777619) & 0xFFFFFFFF
+    return value
+
+
+def read_genres(data=None):
+    """The table: {hash: (genres, flags)}."""
+    data = GENRES_TABLE.read_bytes() if data is None else data
+    if len(data) < 8 or data[:4] != b"RBN2":
+        raise ValueError("The genre table could not be read")
+    count = struct.unpack_from("<I", data, 4)[0]
+    if len(data) != 8 + count * 6:
+        raise ValueError("The genre table has an invalid size")
+    hashes = struct.unpack_from(f"<{count}I", data, 8)
+    if any(a >= b for a, b in zip(hashes, hashes[1:])):
+        raise ValueError("The genre table is not sorted")
+    return dict(zip(hashes, zip(data[8 + count * 4:8 + count * 5], data[8 + count * 5:])))
+
+
+def match_title(name, table):
+    """The entry of the table for a title, or None: LISTS.md, "Finding a title"."""
+    words = genre_words(name)
+    keys = [key for _, key, _ in words]
+
+    def find(parts, flag):
+        entry = table.get(genre_hash("".join(parts))) if parts else None
+        return entry if entry and entry[1] & flag else None
+
+    entry = find(keys, WHOLE)
+    if entry:
+        return entry
+    if len(words) == 1:
+        entry = find(["!", words[0][0]], WHOLE)
+        if entry:
+            return entry
+    # Words that say what kind of copy it is, and the number of the disc.
+    while keys:
+        if words[len(keys) - 1][0] in TAIL or re.fullmatch(r"(disc|disk|cd)[0-9]+", words[len(keys) - 1][0]):
+            keys.pop()
+        elif len(keys) > 1 and keys[-1].isdigit() and words[len(keys) - 2][0] in {"disc", "disk", "cd"}:
+            keys.pop()
+        else:
+            break
+    entry = find(keys, WHOLE)
+    if entry:
+        return entry
+    # A number after a title: the next game of the same kind.
+    if len(keys) > 1 and keys[-1].isdigit():
+        entry = find(keys[:-1], TITLE)
+        if entry:
+            return entry
+    # "2 Games in 1 - ": what follows is the name.
+    skip = next((i + 2 for i in range(1, min(3, len(keys) - 2))
+                 if words[0][0].isdigit() and words[i][0] == "in" and words[i + 1][0] == "1"), 0)
+    words, keys = words[skip:], keys[skip:]
+    # One part of the name, the longest first. The first one is mostly the name of a series: only
+    # one whose games are alike says something.
+    parts = defaultdict(list)
+    for (_, key, part), _ in zip(words, keys):
+        parts[part].append(key)
+    if len(parts) > 1:
+        first = min(parts)
+        for part, text in sorted(parts.items(), key=lambda p: -len("".join(p[1]))):
+            entry = find(text, START if part == first else WHOLE) if len("".join(text)) >= 7 else None
+            if entry:
+                return entry
+    # The start of a series.
+    for n in range(len(keys), 0, -1):
+        entry = find(keys[:n], START)
+        if entry:
+            return entry
+    # Two names with "and" between them.
+    at = [i for i in range(len(keys)) if words[i][0] == "and"]
+    for text in [keys[a + 1:b] for a, b in zip([-1] + at, at + [len(keys)])] if at else []:
+        entry = find(text, TITLE) if len("".join(text)) >= 7 else None
+        if entry:
+            return entry
+    return None
+
+
+def folder_genres(name):
+    return next((genres for word, genres in FOLDER_GENRES if word in name.lower()), ())
+
+
+def is_core_folder(name, core):
+    """Whether a folder with this name is the console's: "Mega Drive" is "megadrive"."""
+    word = lambda text: re.sub(r"[^A-Za-z0-9]", "", text).lower()
+    # A core without folder names of its own: the folder named as the last part of its id.
+    return word(name) in FOLDERS.get(core.tag, {word(core.id.rsplit(".", 1)[-1])} - {""})
+
+
+def core_folder(relative, core):
+    """The place of the console's own folder in the path, or None."""
+    return next((i for i, part in enumerate(relative.split("/")[:-1]) if is_core_folder(part, core)), None)
+
+
+def game_folder(relative, core):
+    parts, at = relative.split("/"), core_folder(relative, core)
+    return parts[at + 1] if at is not None and at + 2 < len(parts) else ""
+
+
+# Your own genres, /games/genres.txt: the bytes of a line and the lines that are used.
+GENRE_LINE, GENRE_LINES = 512, 500
+
+
+def plain(text):
+    return re.sub(r"[^A-Za-z0-9]", "", text.replace("&", "and")).lower()
+
+
+GENRE_NAMES = {plain(name): i + 1 for i, name in enumerate(GENRES)} | {"other": 0}
+
+
+def read_own_genres(data):
+    """{hash of the title: (genres, flags)} of the lines "Name = Genre, Genre"."""
+    own, count = {}, 0
+    for line in data.removeprefix(b"\xef\xbb\xbf").split(b"\n"):
+        line = line.removesuffix(b"\r")
+        try:
+            text = line.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            continue
+        if len(line) > GENRE_LINE:
+            continue
+        line = text
+        name, equals, genres = line.rpartition("=")
+        if line.startswith("#") or not equals:
+            continue
+        ids = [GENRE_NAMES.get(plain(genre)) for genre in genres.split(",")]
+        # "Tetris (World).gb" or "Tetris": an extension has no spaces, unlike "Dr. Mario".
+        stem, dot, end = name.strip().rpartition(".")
+        if not (dot and re.fullmatch(r"[A-Za-z0-9]{1,4}", end)):
+            stem = name.strip()
+        key = genre_key(stem, False)
+        if None in ids or not key or count == GENRE_LINES:
+            continue
+        count += 1
+        kinds = [i for i in ids if i not in (0, ARCADE)][:2] + [0, 0]
+        own[genre_hash(key)] = kinds[0] | kinds[1] << 4, IS_ARCADE if ARCADE in ids else 0
+    return own
+
+
+def game_genres(relative, core, table, own={}):
+    """Bytes 71 and 76 of the record of a game: LISTS.md, "The genre of a game"."""
+    stem = file_stem(relative)
+    entry = own.get(genre_hash(genre_key(stem, False)))
+    if entry:
+        return entry
+    entry = match_title(stem, table)
+    parts = relative.split("/")
+    if entry is None and relative.rsplit(".", 1)[-1].lower() in DISCS and len(parts) > 1:
+        # A disc with a name that says nothing, in a folder of its own.
+        at = core_folder(relative, core)
+        if at is not None and at < len(parts) - 2:
+            entry = own.get(genre_hash(genre_key(parts[-2], False))) or match_title(parts[-2], table)
+    genres, flags = entry or (0, 0)
+    arcade = flags & IS_ARCADE
+    folder = folder_genres(game_folder(relative, core))
+    if folder == (ARCADE,):
+        arcade = IS_ARCADE
+    elif not genres and not arcade and folder:
+        genres = folder[0] | (folder[1] << 4 if len(folder) > 1 else 0)
+    return genres, arcade
+
+
+# The lines of folders.txt, the bytes of a name, and the games a folder has to have to be offered:
+# discs often have a folder for each game.
+FOLDERS_MAX, FOLDER_NAME, FOLDER_GAMES = 32, 40, 3
+
+
+def folder_name(name):
+    return re.sub(r"^[0-9]+\s*", "", name).strip()
+
+
+def read_folders(text):
+    folders = {}
+    for line in text.lstrip("\ufeff").splitlines():
+        match = re.fullmatch(r"\s*([+-])\s+(.+?)\s*", line)
+        if match:
+            name = match[2]
+            if len(name.encode("utf-8")) <= FOLDER_NAME and (name in folders or len(folders) < FOLDERS_MAX):
+                folders[name] = match[1] == "+"
+    return folders
+
+
+def found_folders(games, cores, states):
+    """The folders to offer, those with the most games first where there is no room for all."""
+    counts = Counter()
+    for game in games:
+        name = game_folder(game.relative, cores[game.core])
+        if name and not folder_genres(name) and folder_name(name):
+            counts[folder_name(name)] += 1
+    room = FOLDERS_MAX - len(states)
+    new = [n for n in counts if n not in states and counts[n] >= FOLDER_GAMES and len(n.encode("utf-8")) <= FOLDER_NAME]
+    new = sorted(new, key=lambda n: (-counts[n], n))[:room]
+    return {name: count for name, count in counts.items() if name in states or name in new}
+
+
+def folders_text(states):
+    return "".join(f"{'+' if states[name] else '-'} {name}\n" for name in sorted(states))
 
 
 def key_name(name):
@@ -184,9 +448,7 @@ def scan_games(card, cores):
             if len(choices) > 1:
                 # The nearest recognized parent folder wins over a broader collection folder.
                 for parent in reversed(path.relative_to(card).parts[:-1]):
-                    # A core without folder names of its own: the folder named as the last part of its id.
-                    matches = [i for i in choices if parent.lower() in FOLDERS.get(
-                        cores[i].tag, {cores[i].id.rsplit(".", 1)[-1].lower()})]
+                    matches = [i for i in choices if is_core_folder(parent, cores[i])]
                     if matches:
                         choices = matches
                         break
@@ -427,12 +689,19 @@ def letter_table(keys):
             for letter in range(ord("A"), ord("Z") + 1)]
 
 
+# The most games in one list; the same number is in web/card/lib/binary.js.
+MAX_GAMES = 8192
+
+
 def make_index(games, cores):
+    if len(games) > MAX_GAMES:
+        raise ValueError(f"this card has {len(games):,} games and the list holds at most {MAX_GAMES:,}; "
+                         "nothing was changed on the card")
     pool, records = bytearray(), bytearray()
     for game in games:
         path = card_path(game.relative)
         records.extend(struct.pack("<64sIHBBII", game.title.encode("ascii"), len(pool), len(path),
-                                   game.core, 0, game.thumb, 0))
+                                   game.core, game.genres, game.thumb, game.arcade))
         pool.extend(path)
     letters = letter_table([game.key for game in games])
     path_offset = 136 + len(cores) * 40 + len(records)
@@ -454,9 +723,11 @@ def make_index(games, cores):
     return header + table + records + pool + console_entries + console_lists
 
 
-def write_outputs(directory, index, thumbs, consoles=None):
+def write_outputs(directory, index, thumbs, consoles=None, folders=None):
     directory.mkdir(parents=True, exist_ok=True)
     files = [("index.rbg", index), ("thumbs.rbt", thumbs)]
+    if folders is not None:
+        files.append(("folders.txt", folders))
     if consoles:
         (directory / "consoles").mkdir(exist_ok=True)
         files += [("consoles/" + core + ".rbi", data) for core, data in sorted(consoles.items())]
@@ -493,6 +764,7 @@ def main(argv=None, opener=None):
     parser.add_argument("--console-size", default="96x64",
                         help="largest console picture, WxH (default: 96x64 for rev2; 192x128 for rev4)")
     parser.add_argument("--dry-run", action="store_true", help="scan and report without writing any files")
+    parser.add_argument("--folders", action="store_true", help="enable new folders as lists in games/folders.txt")
     args = parser.parse_args(argv)
     if not args.card.is_dir():
         parser.error("card must be an existing directory")
@@ -511,6 +783,18 @@ def main(argv=None, opener=None):
         cores = read_cores(args.card)
         games, skipped = scan_games(args.card, cores)
         set_titles(games, cores, series)
+        table = read_genres()
+        path = args.card / "games/genres.txt"
+        own = read_own_genres(path.read_bytes() if path.exists() else b"")
+        for game in games:
+            game.genres, game.arcade = game_genres(game.relative, cores[game.core], table, own)
+        folders = None
+        if args.folders:
+            path = args.card / "games/folders.txt"
+            states = read_folders(path.read_text(encoding="utf-8") if path.exists() else "")
+            for name in found_folders(games, cores, states):
+                states.setdefault(name, True)
+            folders = folders_text(states)
         print("Preparing covers...")
         thumbs = make_thumbs(games, cores, args.thumbs_dir, args.thumb_size, args.download,
                              args.dry_run, skipped, opener or urlopen)
@@ -522,10 +806,12 @@ def main(argv=None, opener=None):
             skipped.extend(problems)
         if not args.dry_run:
             print("Writing games/index.rbg and games/thumbs.rbt...")
-            write_outputs(args.card / "games", index, thumbs, consoles)
+            write_outputs(args.card / "games", index, thumbs, consoles,
+                          folders.encode("utf-8") if folders is not None else None)
         for tag, count in sorted(Counter(cores[g.core].tag for g in games).items()):
             print(f"{tag}: {count} games")
         print(f"Covers: {sum(g.thumb != NO_THUMB for g in games)}/{len(games)} games")
+        print(f"Genres: {sum(bool(g.genres or g.arcade) for g in games)}/{len(games)} games")
         if args.consoles_dir is not None:
             print(f"Console pictures: {len(consoles)}")
         for path, reason in skipped:

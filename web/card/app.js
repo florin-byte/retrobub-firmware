@@ -17,6 +17,7 @@ let pendingPrepared;
 let preparedSeconds = 0;
 let pendingCard;
 const icons = new Map();
+const folderChoices = new Map();
 // What games/consoles holds and which cores bring a picture, read when the card is chosen or written.
 let consoleFiles = new Map();
 let coreIcons = new Set();
@@ -55,6 +56,7 @@ function controls(value) {
   for (const input of $('consoles').querySelectorAll('input,button')) {
     input.disabled = locked || !$('board').value || input.dataset?.invalidCore === 'true';
   }
+  for (const input of $('folders').querySelectorAll('input')) input.disabled = locked;
 }
 function friendly(error) {
   if (error.name === 'AbortError') {
@@ -208,10 +210,29 @@ function showConsoles() {
   }
 }
 
+function showFolders() {
+  const root = $('folders');
+  root.replaceChildren();
+  for (const folder of scan.folders) {
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = folderChoices.get(folder.name) ?? folder.enabled;
+    input.onchange = () => folderChoices.set(folder.name, input.checked);
+    const name = document.createElement('span');
+    name.textContent = ` ${folder.name} · ${folder.count} ${folder.count === 1 ? 'game' : 'games'}`;
+    label.append(input, name);
+    root.append(label);
+  }
+  $('folder-lists').hidden = !scan.folders.length;
+}
+
 async function selectCard(handle) {
   controls(true);
   scan = null;
   icons.clear();
+  folderChoices.clear();
+  $('folder-lists').hidden = true;
   $('result').hidden = true;
   cardHandle = handle;
   controller = new AbortController();
@@ -221,6 +242,7 @@ async function selectCard(handle) {
   $('card-name').textContent = `${handle.name} · ${scan.games.length} games · ${consoles} consoles`;
   await readConsoles(new BrowserFS(handle));
   showConsoles();
+  showFolders();
   status('Card selected. Add pictures if you want, then prepare the card.');
 }
 function finishSelection() {
@@ -285,7 +307,7 @@ $('prepare').onclick = async () => {
       const prepared = await prepareCard(card, {
         external: externalHandle ? new BrowserFS(externalHandle) : null,
         decode: decodeImage, download: $('download').checked, redownload: $('redownload').checked,
-        cache: listingCache, signal: controller.signal, progress, icons,
+        cache: listingCache, signal: controller.signal, progress, icons, folderChoices,
         board: $('board').value === 'rev4' ? [192, 128]
           : $('board').value === 'rev2' ? [96, 64] : undefined,
       });
@@ -302,8 +324,10 @@ $('prepare').onclick = async () => {
     pendingPrepared = null;
     pendingCard = null;
     icons.clear();
+    folderChoices.clear();
     await readConsoles(new BrowserFS(cardHandle));
     showConsoles();
+    showFolders();
     const summary = scan.summary;
     $('summary').textContent = `${summary.games} games ready. Covers: ${summary.own} yours, `
       + `${summary.kept} kept, ${summary.downloaded} downloaded, ${summary.missing} missing. `

@@ -54,12 +54,16 @@ def decode(card):
     assert len(data) == console_offset + console_length
     cores = [struct.unpack_from("<32s8s", data, 136 + i * 40) for i in range(nc)]
     cores = [(a.rstrip(b"\0").decode(), b.rstrip(b"\0").decode()) for a, b in cores]
+    table = writer.read_genres()
     records, paths = [], []
     for i in range(ng):
         rec = struct.unpack_from("<64sIHBBII", data, 136 + nc * 40 + i * 80)
         assert rec[0][-1] == 0
-        assert rec[4] == rec[6] == 0
+        assert rec[6] == 0
         paths.append(data[offset + rec[1]:offset + rec[1] + rec[2]].decode("utf-8"))
+        core_id, tag = cores[rec[3]]
+        console = writer.Core(core_id, '', tag, set())
+        assert (rec[4], rec[6]) == writer.game_genres(paths[-1], console, table)
         records.append((rec[0].rstrip(b"\0").decode(), cores[rec[3]], rec[5]))
     assert length == sum(len(p.encode("utf-8")) for p in paths)
     assert data[offset:console_offset] == "".join(paths).encode()
@@ -380,3 +384,112 @@ def test_a_core_without_files_json_has_no_games(tmp_path):
     assert probe.extensions == set()
     games, skipped = writer.scan_games(tmp_path, cores)
     assert [cores[g.core].tag for g in games] == ["DC"] and not skipped
+
+
+def test_a_card_with_too_many_games_is_refused():
+    """8,192 games are a list; one more is an error, not a list the console cannot search."""
+    from types import SimpleNamespace as N
+    cores = [N(id="Game-Bub.GBA", tag="GBA")]
+    games = [N(title="G", key="g", relative="roms/gba/g.gba", core=0, thumb=0, genres=0, arcade=0)
+             for _ in range(writer.MAX_GAMES)]
+    assert struct.unpack_from("<I", writer.make_index(games, cores), 12)[0] == 8192
+    with pytest.raises(ValueError, match="8,193 games"):
+        writer.make_index(games + games[:1], cores)
+
+
+def test_shared_genre_keys():
+    cases = json.loads((SCRIPT.parent / 'tests/genre_keys.json').read_text())
+    assert len(cases) >= 60
+    table = writer.read_genres()
+    console = writer.Core('Game-Bub.GBA', 'GBA', 'GBA', {'gba'})
+    assert writer.genre_hash('') == 0x811C9DC5
+    assert writer.genre_hash('hello') == 0x4F9F2CAB
+    for case in cases:
+        assert writer.genre_key(case['filename']) == case['key'], case
+        assert writer.genre_hash(case['key']) == case['hash'], case
+        assert writer.game_genres(case['filename'], console, table) == (case['genres'], case['arcade']), case
+    assert writer.genre_key('Addams Family, The (World)', filename=False) == 'addamfamily'
+    assert writer.genre_key('Dr. Mario (USA)', filename=False) == 'drmario'
+    assert writer.genre_key('Game v1.2', filename=False) == 'game'
+
+
+def test_the_title_comes_before_the_folder_and_your_own_genres_before_both():
+    console = writer.Core('Game-Bub.GBA', 'GBA', 'GBA', {'gba'})
+    title = lambda value, flags=writer.WHOLE: {writer.genre_hash('game'): (value, flags)}
+    genre = lambda path, table={}, own={}: writer.game_genres(path, console, table, own)
+    assert genre('roms/gba/Racing/Game.gba', title(6)) == (6, 0)
+    assert genre('roms/gba/Racing/Game.gba', title(0)) == (0x78, 0)
+    assert genre('roms/gba/Racing/Game.gba') == (0x78, 0)
+    assert genre('roms/gba/Racing/Game.gba', title(0, writer.WHOLE | writer.IS_ARCADE)) == (0, 1)
+    assert genre('roms/gba/Arcade Classics/Game.gba', title(8)) == (8, 1)
+    assert genre('roms/gba/Top 20/Racing/Game.gba') == (0, 0)
+    assert genre('roms/gb/Racing/Game.gba') == (0, 0)
+    assert genre('roms/gba/Action Adventure/Unknown.gba') == (0x32, 0)
+    assert genre('roms/gba/Platform Puzzle/Unknown.gba') == (1, 0)
+    # A disc whose name says nothing has the name of its folder, but not of the console's.
+    assert genre('roms/gba/Game/CD1.CUE', title(6)) == (6, 0)
+    assert genre('roms/gba/Game/CD1.gba', title(6)) == (0, 0)
+    assert genre('roms/gba/CD1.cue', {writer.genre_hash('gba'): (6, writer.WHOLE)}) == (0, 0)
+    own = writer.read_own_genres(b'\xef\xbb\xbf# mine\r\nGame (USA).gba = Puzzle, arcade classics\r\nDr. Mario=beat em up,RPG,Music\n'
+                                 b'Nothing = Cooking\nbroken \xff = RPG\nQuiet=Other\nno genre\n' + b'x' * 512 + b'=RPG\n')
+    assert own == {writer.genre_hash('game'): (6, 1), writer.genre_hash('drmario'): (0x4A, 0),
+                   writer.genre_hash('quiet'): (0, 0)}
+    assert genre('roms/gba/Racing/Game.gba', title(9), own) == (6, 1)
+    assert genre('roms/gba/Racing/Quiet.gba', {}, own) == (0, 0)
+
+
+def test_folders_flag_preserves_existing_choices(tmp_path):
+    put(tmp_path, 'roms/gba/00 Top 20/Game.gba')
+    put(tmp_path, 'roms/gb/Top 20/Game.gb')
+    put(tmp_path, 'roms/gb/Top 20/Other.gb')
+    put(tmp_path, 'roms/gba/One game/Disc.gba')
+    for n in range(3):
+        put(tmp_path, f'roms/gba/{"é" * 21}/{n}.gba')
+    put(tmp_path, 'roms/gba/Hidden Gems/Game.gba')
+    put(tmp_path, 'roms/gba/Racing/Game.gba')
+    put(tmp_path, 'roms/gba/mbc1/Game.gba')
+    original = b'\xef\xbb\xbf- Hidden Gems\r\n+ Old Folder\r\n- mbc1\r\n'
+    path = put(tmp_path, 'games/folders.txt', original)
+    assert writer.main([str(tmp_path)]) == 0
+    assert path.read_bytes() == original
+    assert writer.main([str(tmp_path), '--folders', '--dry-run']) == 0
+    assert path.read_bytes() == original
+    assert writer.main([str(tmp_path), '--folders']) == 0
+    assert path.read_text() == '- Hidden Gems\n+ Old Folder\n+ Top 20\n- mbc1\n'
+    cores = writer.read_cores(tmp_path)
+    games, _ = writer.scan_games(tmp_path, cores)
+    # A folder with a game or two, or with too long a name, is not offered; one that was chosen stays.
+    assert writer.found_folders(games, cores, {}) == {'Top 20': 3}
+    assert writer.found_folders(games, cores, {'mbc1': False}) == {'Top 20': 3, 'mbc1': 1}
+    # With no room for all of them nothing stops: lines past the limits are left out.
+    full = {str(i): True for i in range(32)}
+    assert writer.found_folders(games, cores, full) == {}
+    assert writer.read_folders(''.join(f'+ {i}\n' for i in range(40)) + '- 3\n+ ' + 'é' * 21) == {**full, '3': False}
+
+
+def test_genre_generator():
+    spec = importlib.util.spec_from_file_location('make_genres', SCRIPT.with_name('make_genres.py'))
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    rows = generator.read_labels('# comment\nLion King, The\tP\nStreet Fighter II - The World Warrior\tF\tsf2 sf2a\n'
+                                 + ''.join(f'Pinball Saga {n} - Part {c}\tN\n' for n, c in enumerate('bcdefg'))
+                                 + 'Tool Disk\tx\nOld Games\tk\n!adv\tVA\n')
+    data = generator.pack(generator.build(rows))
+    assert data == generator.pack(generator.build(rows))
+    table = writer.read_genres(data)
+    match = lambda name: (writer.match_title(name, table) or (None,))[0]
+    assert match('The Lion King') == match('THELIONKING') == match('Lion King 2') == 1
+    assert match('sf2a') == match('Street Fighter II') == match('World Warrior') == 9
+    assert match('Pinball Saga Forever') == 13
+    assert match('adv') == 0x23 and match('Adv Thing') is None and match('Tool Disk') == 0
+    genres, flags = writer.match_title('Old Games', table)
+    assert genres == 0 and flags & writer.IS_ARCADE
+    for line in ['Name', 'Name\tQ', 'Name\tPAV', 'Name\tP\ta\tb']:
+        with pytest.raises((ValueError, IndexError)):
+            generator.read_labels(line)
+    # The table of the page and the console is the one these labels make.
+    source = generator.SOURCE.read_text(encoding='utf-8')
+    assert generator.pack(generator.build(generator.read_labels(source))) == writer.GENRES_TABLE.read_bytes()
+    for broken in [b'', b'nope' + data[4:], data[:-1]]:
+        with pytest.raises(ValueError):
+            writer.read_genres(broken)

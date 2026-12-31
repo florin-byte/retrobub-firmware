@@ -5,11 +5,13 @@
 //! read comes back as a message. One request is on its way at a time, and an answer to a screen
 //! that was left or opened again since is dropped.
 
-use std::{cell::Cell, cell::RefCell, fs::File, path::PathBuf, sync::Mutex};
+use std::{cell::Cell, cell::RefCell, fs::File, path::{Path, PathBuf}, sync::Mutex};
 
 use crate::kvs;
 use crate::ui::games_index::{self, ConsoleList, Index, Thumbs};
+use crate::ui::games_lists;
 use crate::ui::games_screen::{self, Action, Loaded, Opened, Wanted};
+use crate::ui::games_tags::Style;
 use crate::ui::shell::ScreenId;
 use crate::worker;
 
@@ -45,7 +47,11 @@ thread_local! {
 pub(crate) fn open() {
     let turn = ASKING.get().turn.wrapping_add(1);
     ASKING.set(Asking { open: true, asked: false, turn });
-    let console = games_screen::with(|s| s.console().map(|c| c.id.clone()));
+    let style = Style::from_setting(kvs::keys::LISTS_STYLE.get().unwrap_or(0));
+    let console = games_screen::with(|s| {
+        s.set_style(style);
+        s.console().map(|c| c.id.clone())
+    });
     worker::send(worker::Message::GamesOpen(turn, console));
 }
 
@@ -133,11 +139,6 @@ pub(crate) fn carry_out(state: &RefCell<UiState>, action: Option<Action>) {
             set_title();
             fill();
         }
-        Some(Action::Favorite(game, on)) => {
-            set_title();
-            worker::send(worker::Message::GamesFavorite(game, on));
-            fill();
-        }
         Some(Action::Run(game)) => {
             {
                 let mut state = state.borrow_mut();
@@ -158,8 +159,6 @@ struct Open {
     thumbs: Option<Thumbs<File>>,
     /// The games played last: the place in the index and the path.
     recent: Vec<(u32, String)>,
-    /// GB-392: the favorites, as they are written on the card.
-    favorites: Vec<(u32, String)>,
 }
 
 static OPEN: Mutex<Option<Open>> = Mutex::new(None);
@@ -188,19 +187,14 @@ fn write_list(name: &str, list: &[(u32, String)]) {
     }
 }
 
-/// GB-375: `recent.txt` or `favorites.txt`, or as much of it as it should ever hold.
-fn read_list(name: &str, bytes: u64, most: usize) -> Vec<(u32, String)> {
-    use std::io::Read as _;
-    let mut text = Vec::new();
+/// GB-375: `recent.txt` or `favorites.txt`, or as much of it as it should ever hold. No file: an
+/// empty list. An error: the file is there and could not be read (GB-435).
+fn read_list(name: &str, bytes: u64, most: usize) -> std::io::Result<Vec<(u32, String)>> {
     match File::open(dir().join(name)) {
-        Ok(file) => {
-            if file.take(bytes).read_to_end(&mut text).is_err() {
-                text.clear();
-            }
-        }
-        Err(_) => return Vec::new(),
+        Ok(file) => games_index::read_list(file, bytes, most),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
     }
-    games_index::list_parse(&String::from_utf8_lossy(&text), most)
 }
 
 /// Open the index of the card and tell the screen.
@@ -218,22 +212,29 @@ pub(crate) fn worker_open(turn: u32, console: Option<String>) {
         }
     };
     let thumbs = File::open(dir.join(games_index::THUMBS)).and_then(Thumbs::open).ok();
-    let mut recent = read_list(games_index::RECENT, games_index::RECENT_BYTES, games_index::RECENT_MAX);
-    let mut favorites = read_list(games_index::FAVORITES, games_index::FAVORITES_BYTES, games_index::FAVORITES_MAX);
-    // After the index was written anew, the games played last and the favorites have other
-    // places in it.
-    if games_index::recent_resolve(&mut index, &mut recent) {
-        write_list(games_index::RECENT, &recent);
+    // After the index was written anew, the games played last have other places in it.
+    let recent = read_list(games_index::RECENT, games_index::RECENT_BYTES, games_index::RECENT_MAX)
+        .and_then(|mut list| {
+            if games_index::recent_resolve(&mut index, &mut list)? {
+                write_list(games_index::RECENT, &list);
+            }
+            Ok(list)
+        })
+        .inspect_err(|e| log::warn!("games: {} not read: {e}", games_index::RECENT))
+        .unwrap_or_default();
+    // GB-435: the favorites are a list as the others; the ones of before are taken over once.
+    let root = Path::new(BASE_DIR);
+    if let Err(e) = games_lists::recover(root).map_err(games_lists::Error::from).and_then(|()| games_lists::migrate_favorites(root)) {
+        log::warn!("games: the lists: {e}");
     }
-    if games_index::recent_resolve(&mut index, &mut favorites) {
-        write_list(games_index::FAVORITES, &favorites);
-    }
+    let favorites = games_screen::favorites(root, &mut index)
+        .inspect_err(|e| log::warn!("games: the favorites were not read: {e}"))
+        .unwrap_or_default();
     let places: Vec<u32> = recent.iter().map(|r| r.0).collect();
-    let starred: Vec<u32> = favorites.iter().map(|r| r.0).collect();
     let size = thumbs.as_ref().map(|t| (t.w, t.h)).unwrap_or((0, 0));
-    let answer = match games_screen::open(&mut index, &places, &starred, console.as_deref(), size) {
+    let answer = match games_screen::open(&mut index, &places, favorites, console.as_deref(), size) {
         Ok(Some((opened, list))) => {
-            *files = Some(Open { index, list, thumbs, recent, favorites });
+            *files = Some(Open { index, list, thumbs, recent });
             Answer::Opened(opened)
         }
         Ok(None) => Answer::NoGames,
@@ -250,22 +251,15 @@ pub(crate) fn worker_open(turn: u32, console: Option<String>) {
 pub(crate) fn worker_read(turn: u32, wanted: Wanted) {
     if let Some(open) = files().as_mut() {
         let started = std::time::Instant::now();
-        let loaded = games_screen::read(&wanted, &mut open.index, open.list.as_ref(), open.thumbs.as_mut());
+        let loaded = games_screen::read(&wanted, Path::new(BASE_DIR), &mut open.index, open.list.as_ref(), open.thumbs.as_mut());
         // GB-395: how long the card takes to look a text up, for the log.
         if let Some((text, found)) = &loaded.found {
             log::info!("games: search {text:?}: {} games in {} ms", found.count, started.elapsed().as_millis());
         }
+        if wanted.edit.is_some() || wanted.overview || wanted.holds.is_some() || wanted.pick.is_some() {
+            log::info!("games: lists in {} ms", started.elapsed().as_millis());
+        }
         crate::ui::send(crate::ui::Message::GamesLoaded(turn, loaded));
-    }
-}
-
-/// GB-392: X on a game: it is written among the favorites, or taken out.
-pub(crate) fn worker_favorite(game: u32, on: bool) {
-    let mut files = files();
-    let Some(open) = files.as_mut() else { return };
-    let Ok(path) = open.index.game(game).and_then(|record| open.index.path(&record)) else { return };
-    if games_index::favorite_set(&mut open.favorites, game, &path, on) {
-        write_list(games_index::FAVORITES, &open.favorites);
     }
 }
 

@@ -113,7 +113,7 @@ to four. While the pictures are being made you can press B to stop. The list is 
 far stay, and the next scan goes on with the rest.
 
 The console can scan at most 3,072 games. Above that it says "Too many games for a scan", leaves the card as it was, and
-you use the setup page, which has no such limit.
+you use the setup page, which takes up to 8,192 games.
 
 ## Where the standard pictures come from
 

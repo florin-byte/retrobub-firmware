@@ -81,9 +81,9 @@ pub enum Message {
     GamesRead(u32, crate::ui::games_screen::Wanted),
     GamesClose,
     ScanGames,
+    /// GB-435: the folders of the card that are to be lists, and those that are not.
+    SaveFolders(Vec<(String, bool)>),
     GamesRun(u32),
-    /// GB-392: a game of the index is a favorite, or not any more.
-    GamesFavorite(u32, bool),
     /// Exit the current core (or cancel loading). The sender is told when the game's memory
     /// (save buffers, radio) is released, before the boot bitstream loads.
     ExitCore(Option<crate::util::signal::Signal>),
@@ -258,8 +258,8 @@ fn dispatch(message: Message) {
         Message::GamesOpen(turn, console) => ui::games_worker_open(turn, console),
         Message::GamesRead(turn, wanted) => ui::games_worker_read(turn, wanted),
         Message::ScanGames => ui::scan_games(),
+        Message::SaveFolders(folders) => ui::save_folders(folders),
         Message::GamesClose => ui::games_worker_close(),
-        Message::GamesFavorite(game, on) => ui::games_worker_favorite(game, on),
         Message::GamesRun(game) => {
             if let Some((core, path)) = ui::games_worker_run(game) {
                 CoreManager::lock().run_game(&core, path);

@@ -14,7 +14,7 @@ mod game;
 mod games;
 pub(crate) use games::{carry_out as carry_out_games, close as games_close, fill as games_fill, open as games_open};
 pub(crate) use games::{loaded as games_loaded, opened as games_opened, run_failed as games_run_failed};
-pub(crate) use games::{worker_close as games_worker_close, worker_favorite as games_worker_favorite, worker_open as games_worker_open, worker_read as games_worker_read, worker_run as games_worker_run, Answer as GamesOpened};
+pub(crate) use games::{worker_close as games_worker_close, worker_open as games_worker_open, worker_read as games_worker_read, worker_run as games_worker_run, Answer as GamesOpened};
 pub(crate) use cores::carry_out as carry_out_cores;
 pub(crate) use cores::picture_fill as cores_picture_fill;
 pub(crate) use cores::picture_read as cores_picture_read;
@@ -28,7 +28,7 @@ mod settings;
 mod setup;
 pub(crate) use setup::carry_out as carry_out_setup;
 mod tools;
-pub(crate) use tools::scan_games;
+pub(crate) use tools::{save_folders, scan_games};
 
 
 const LEVEL_INCREMENT: i32 = 5;

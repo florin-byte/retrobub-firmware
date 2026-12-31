@@ -6,8 +6,10 @@ export function letters(keys) { return Array.from({length:26}, (_,i) => {
   const first = String.fromCharCode(97+i), n = keys.findIndex(k => k.slice(0,1) >= first && k.slice(0,1) <= 'z');
   return n < 0 ? keys.length : n;
 }); }
+// The most games in one list; the same number is in scripts/rev2/make_games_index.py.
+export const MAX_GAMES = 8192;
 export function makeIndex(games, cores) {
-  if (games.length > 100000) throw new Error('More than 100,000 games');
+  if (games.length > MAX_GAMES) throw new Error(`This card has ${games.length.toLocaleString('en-US')} games and the list holds at most ${MAX_GAMES.toLocaleString('en-US')}. Nothing was changed on the card. Take some games off and try again.`);
   const paths = games.map(g => enc.encode(g.relative.normalize('NFC')));
   const lists = cores.map(c => games.flatMap((g,i) => cores[g.core].id === c.id ? [i] : []));
   const pool = paths.reduce((n,p) => n+p.length,0), pathAt = 136 + cores.length*40 + games.length*80;
@@ -20,7 +22,7 @@ export function makeIndex(games, cores) {
   let offset = 0;
   games.forEach((g,i) => {
     const at = 136+cores.length*40+i*80;
-    fixed(out,at,64,g.title); u32(at+64,offset); u16(at+68,paths[i].length); out[at+70]=g.core; u32(at+72,g.thumb ?? NO_THUMB);
+    fixed(out,at,64,g.title); u32(at+64,offset); u16(at+68,paths[i].length); out[at+70]=g.core; out[at+71]=g.genres ?? 0; u32(at+72,g.thumb ?? NO_THUMB); out[at+76]=g.arcade ?? 0;
     out.set(paths[i],pathAt+offset); offset += paths[i].length;
   });
   let listOffset=cores.length*112;

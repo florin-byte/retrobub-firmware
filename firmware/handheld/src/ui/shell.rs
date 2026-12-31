@@ -58,6 +58,11 @@ pub struct Theme {
     pub track: [u8; 3],
 }
 
+/// How bright a color is, 0 to 255.
+fn luma([r, g, b]: [u8; 3]) -> u32 {
+    (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000
+}
+
 impl Theme {
     /// The text color of the two original themes: almost opaque black, or white.
     pub const FG_LIGHT: [u8; 4] = [0x00, 0x00, 0x00, 0xE6];
@@ -107,6 +112,7 @@ impl Theme {
             fg_surface: over(surface, self.fg),
             logo_face: solid(self.logo_face),
             logo_shadow: solid(self.logo_shadow),
+            fg_accent: solid(if luma(self.logo_face) > 140 { [0; 3] } else { [0xFF; 3] }),
             fg_rgba: self.fg,
             status_bg: solid(self.status_bg),
             status_fg: over(solid(self.status_bg), self.status_fg),

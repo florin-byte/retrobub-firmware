@@ -1,14 +1,23 @@
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { readGenres } from '../lib/genres.js';
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { prepareCard, writePrepared } from '../lib/prepare.js';
-import { scanCard } from '../lib/scan.js';
+import { prepareCard as prepareWithGenres, writePrepared } from '../lib/prepare.js';
+import { scanCard as scanWithGenres } from '../lib/scan.js';
 import { artChoices, Downloader } from '../lib/art.js';
 import { decodeImage } from '../lib/browser-fs.js';
 import { reportTitle } from '../lib/notes.js';
+
+const testGenreBytes = new Uint8Array(readFileSync(new URL('../lib/genres.rbn', import.meta.url)));
+const testGenres = readGenres(testGenreBytes);
+
+// Tests use the shipped table locally; cover fetch mocks remain specific to covers.
+const prepareCard = (card, options = {}) => prepareWithGenres(card, { genres: testGenres, ...options });
+const scanCard = (card, options = {}) => scanWithGenres(card, { genres: testGenres, ...options });
 
 const encoder = new TextEncoder();
 const token = new Uint8Array([137, 80, 78, 71, 240]);
@@ -396,7 +405,7 @@ function mockPage(card, { pickerError, permission = 'granted' } = {}) {
     append(...children) { this.children.push(...children); },
     replaceChildren() { this.children = []; },
     querySelectorAll() { return this.children.flatMap(row => row.children ?? [])
-      .filter(child => child.type === 'file' || typeof child.onclick === 'function'); },
+      .filter(child => ['file', 'checkbox'].includes(child.type) || typeof child.onclick === 'function'); },
     setAttribute() {},
     removeAttribute() {},
     addEventListener(name, callback) { this[`on${name}`] = callback; },
@@ -443,7 +452,11 @@ function mockPage(card, { pickerError, permission = 'granted' } = {}) {
   };
   return { document, window, elements, root, permissions: () => permissions };
 }
-async function withPage(page, action) {
+async function withPage(page, action, { genreFetch } = {}) {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (url, ...args) => String(url).includes('/genres.rbn')
+    ? (genreFetch ? genreFetch(url) : Promise.resolve({ ok: true, arrayBuffer: async () => testGenreBytes.buffer }))
+    : originalFetch(url, ...args);
   const originalDocument = globalThis.document;
   const originalWindow = globalThis.window;
   globalThis.document = page.document;
@@ -452,6 +465,7 @@ async function withPage(page, action) {
     await import(`../app.js?review=${Math.random()}`);
     await action(id => page.document.getElementById(id));
   } finally {
+    globalThis.fetch = originalFetch;
     globalThis.document = originalDocument;
     globalThis.window = originalWindow;
   }
@@ -568,4 +582,44 @@ test('the default fetch is called as a plain function, as a browser requires', a
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test('GB-435c: unreadable genre data stops the page before card writes', async () => {
+  for (const genreFetch of [async () => { throw Error('offline'); },
+    async () => ({ ok: false, status: 404 }),
+    async () => ({ ok: true, arrayBuffer: async () => new Uint8Array(8).buffer })]) {
+    const card = new MemoryFS({ 'roms/gba/Tetris.gba': '' });
+    await withPage(mockPage(card), async $ => {
+      await $('choose-card').onclick();
+      assert.match($('status').textContent, /genre table could not be read/);
+      assert.equal($('prepare').disabled, true);
+      assert.deepEqual(card.operations, []);
+    }, { genreFetch });
+  }
+});
+
+test('GB-435c: folder choices show counts, retain signs and save new folders unchecked', async () => {
+  const card = new MemoryFS({
+    'roms/gba/00 Top 20/A.gba': '', 'roms/gb/Top 20/B.gb': '',
+    'roms/gba/Hidden Gems/C.gba': '', 'roms/gba/New/D.gba': '', 'roms/gba/New/F.gba': '', 'roms/gba/New/G.gba': '',
+    'roms/gba/Racing/E.gba': '', 'games/folders.txt': '+ Top 20\n- Hidden Gems\n',
+    'games/lists/Favorites.txt': 'Lost.gba\n',
+  });
+  await withPage(mockPage(card), async $ => {
+    await $('choose-card').onclick();
+    assert.equal($('folder-lists').hidden, false);
+    const rows = $('folders').children;
+    assert.deepEqual(rows.map(row => row.children[1].textContent),
+      [' Hidden Gems · 1 game', ' New · 3 games', ' Top 20 · 2 games']);
+    assert.deepEqual(rows.map(row => row.children[0].checked), [false, false, true]);
+    rows[0].children[0].checked = true;
+    rows[0].children[0].onchange();
+    $('download').checked = false;
+    await $('prepare').onclick();
+    assert.match($('status').textContent, /Done/);
+    assert.equal(new TextDecoder().decode(card.files.get('games/folders.txt')),
+      '+ Hidden Gems\n- New\n+ Top 20\n');
+    assert.equal(new TextDecoder().decode(card.files.get('games/lists/Favorites.txt')), 'Lost.gba\n');
+    assert.match($('report').textContent, /Favorites.txt: No game found: Lost.gba/);
+  });
 });

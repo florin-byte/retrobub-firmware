@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { readGenres } from '../lib/genres.js';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -6,12 +8,19 @@ import { spawnSync } from 'node:child_process';
 import { NodeFS } from './node-fs.js';
 import { PYTHON, pillowDecoder } from './decode.js';
 import { asciiText, titleParts, sortKey, artName, artKey, findArt, setTitles, NO_THUMB, stem } from '../lib/rules.js';
-import { scanCard } from '../lib/scan.js';
+import { scanCard as scanWithGenres } from '../lib/scan.js';
 import { artChoices, Downloader } from '../lib/art.js';
-import { makeIndex, makeThumbs, oldCovers, view } from '../lib/binary.js';
+import { makeIndex, MAX_GAMES, makeThumbs, oldCovers, view } from '../lib/binary.js';
 import { thumbnail, consolePicture } from '../lib/images.js';
-import { prepareCard, writePrepared, readArt } from '../lib/prepare.js';
+import { prepareCard as prepareWithGenres, writePrepared, readArt } from '../lib/prepare.js';
 import { BrowserFS } from '../lib/browser-fs.js';
+const testGenreBytes = new Uint8Array(readFileSync(new URL('../lib/genres.rbn', import.meta.url)));
+const testGenres = readGenres(testGenreBytes);
+
+// Tests use the shipped table locally; cover fetch mocks remain specific to covers.
+const prepareCard = (card, options = {}) => prepareWithGenres(card, { genres: testGenres, ...options });
+const scanCard = (card, options = {}) => scanWithGenres(card, { genres: testGenres, ...options });
+
 const enc=new TextEncoder();
 const token=n=>new Uint8Array([137,80,78,71,n]);
 const rgba=(w,h,color)=>({width:w,height:h,data:Uint8Array.from(Array.from({length:w*h},()=>color).flat())});
@@ -237,7 +246,7 @@ test('write order, icon removal, unchanged favorites and explicit interruption e
   await writePrepared(card, prepared);
   assert.deepEqual(card.writes.map(operation => operation[1]), [
     'games/index.rbg', 'games/thumbs.rbt', 'games/consoles/Game-Bub.GBA.rbi',
-    'games/consoles/Game-Bub.GB.rbi', 'games/index-report.txt', 'games/index.rbg', 'games/index.rbg.old',
+    'games/consoles/Game-Bub.GB.rbi', 'games/index-report.txt', 'games/folders.txt', 'games/index.rbg', 'games/index.rbg.old',
   ]);
   assert.equal(new TextDecoder().decode(await card.read('games/recent.txt')), 'keep');
   assert.equal(new TextDecoder().decode(await card.read('games/favorites.txt')), 'keep too');
@@ -343,4 +352,11 @@ test('a folder named after a new core decides an extension that two cores take',
   assert.deepEqual(scan.games.map(game => `${scan.cores[game.core].id} ${game.relative}`).sort(),
     ['Retro-Bub.MD roms/megadrive/Sonic.bin', 'Wenwald.2600 roms/2600/Pitfall.bin']);
   assert(scan.skipped.some(entry => entry.kind === 'ambiguous' && entry.path === 'roms/Atari/Unknown.bin'));
+});
+
+test('a card with too many games is refused before anything is written', () => {
+  const cores = [{ id: 'Game-Bub.GBA', tag: 'GBA' }];
+  const games = Array.from({ length: MAX_GAMES }, () => ({ title: 'G', key: 'g', relative: 'roms/gba/g.gba', core: 0, thumb: 0 }));
+  assert.equal(view(makeIndex(games, cores)).getUint32(12, true), 8192);
+  assert.throws(() => makeIndex([...games, games[0]], cores), /8,193 games/);
 });

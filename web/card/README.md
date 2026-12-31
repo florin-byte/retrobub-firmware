@@ -21,6 +21,14 @@ Put the SD card in the computer and open the link above. In step 1 press the but
 a folder on it; the browser asks if the page may read and change the files, and you allow it. If Chrome refuses a whole
 drive, drag the card from Finder or Explorer onto the page instead.
 
+After reading the card, the page shows the folders you keep your games in (`Top 20`, `Hidden Gems`...) and how many games
+each has. Tick the ones you want to see as lists on the console. Folders named after a genre, such as `Puzzle`, are not in
+this choice: they already tell the genre of the games the table does not know. Folders with one or two games are left out too.
+
+The page also gives every game its genre, from a table of about 28,000 titles. If one is wrong, you can
+correct it in `games/genres.txt` ([how](../../docs/rev2/LISTS.md)). The lists you made (`games/lists` on the
+card) are not changed; at the end the page tells you if a line in them finds no game.
+
 Step 2 is optional. If you keep covers in a folder on the computer, choose that folder and the page uses them before it
 downloads anything.
 
@@ -30,6 +38,8 @@ console a picture of your own.
 In step 4 press Prepare card and wait. The page finds your games, gets the covers and, at the end, writes everything on
 the card. On my card, with 1,081 games, it took a minute and a half. When it says the card is ready, eject the card,
 put it back in the console and open Games or Consoles.
+
+The list holds up to 8,192 games. With more than that the page tells you and changes nothing on the card.
 
 Come back to the same page every time you add games. It keeps what it made last time and only works on what is new.
 
@@ -68,8 +78,8 @@ unchanged; `JAGUAR.png` is mine. [icons/README.md](icons/README.md) has the exac
 ## Is it safe for my card?
 
 The page writes only in the folder `games` of the card: the list (`index.rbg`), the covers (`thumbs.rbt`), the console
-pictures (`games/consoles`) and the report. Nothing is written until everything is ready, so if you press Cancel while
-it works, the card stays as it was.
+pictures (`games/consoles`), folder choices (`folders.txt`) and the report. Nothing is written until everything is
+ready, so if you press Cancel while it works, the card stays as it was.
 
 If the writing itself fails, for example because the card came loose, keep the page open, put the card back and press
 Write again. It writes what it had already prepared, without starting over.
@@ -77,8 +87,9 @@ Write again. It writes what it had already prepared, without starting over.
 ## What goes over the internet
 
 Nothing of yours is uploaded. The page asks GitHub for the lists of covers and for the covers themselves, so GitHub sees
-the names of the games it looks for, and that is all. Without a connection it still makes the list and uses your own
-pictures.
+the names of the games it looks for, and that is all. Once the page and its genre table are loaded, it can use your
+own pictures without cover downloads.
+If the genre table cannot be read, it stops before writing.
 
 GitHub lets one address ask for a limited number of lists in an hour. If you reach that limit the page tells you and
 goes on with what it can; run it again later for the rest.

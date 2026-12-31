@@ -14,6 +14,10 @@ pub(crate) fn carry_out(action: Option<tools_screen::Action>) {
             crate::ui::SCAN_ACTIVE.store(true, Ordering::Release);
             crate::worker::send(crate::worker::Message::ScanGames);
         }
+        Some(Action::SaveFolders) => {
+            let folders = tools_screen::with(|s| s.take_folders());
+            crate::worker::send(crate::worker::Message::SaveFolders(folders));
+        }
         Some(Action::CancelScan) => {
             crate::ui::SCAN_CANCEL.store(true, std::sync::atomic::Ordering::Release);
         }
@@ -77,5 +81,22 @@ pub(crate) fn scan_games() {
     );
     #[cfg(feature = "scan-probe")]
     crate::scan_probe::scan_done(began.elapsed().as_millis() as u64, &result);
-    crate::ui::send(crate::ui::Message::ScanFinished(result));
+    // GB-435: folders it has not met before can be lists: the user is asked once.
+    let folders = match &result {
+        Ok(_) => crate::ui::games_lists::new_folders(std::path::Path::new(super::cores::BASE_DIR))
+            .inspect_err(|e| log::warn!("games: the folders were not read: {e}"))
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    crate::ui::send(crate::ui::Message::ScanFinished(result, folders));
+}
+
+/// GB-435: the folders that were chosen as lists, and those that were not.
+pub(crate) fn save_folders(folders: Vec<(String, bool)>) {
+    if let Err(e) = crate::ui::games_lists::save_folders(std::path::Path::new(super::cores::BASE_DIR), &folders) {
+        log::warn!("games: folders.txt not written: {e}");
+        crate::ui::send(crate::ui::Message::Notification(crate::ui::Notification::new_alert(
+            "The folders could not be saved on the card".to_string(),
+        )));
+    }
 }

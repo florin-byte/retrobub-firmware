@@ -8,7 +8,7 @@
     connect-src 'self' https://api.github.com https://raw.githubusercontent.com;
     img-src 'self' blob:;
     style-src 'self';
-    script-src 'self' 'sha256-lF0/xyTVwDIcokPSv/EUsy7EtijIAeajCR3gmDjUxp8=';
+    script-src 'self' 'sha256-waUI4zHK6nMO85e+DRHPDRZPFytgNFmB2o/bbfkPd3g=';
     object-src 'none';
     base-uri 'none'">
   <title>Retro Bub: set up the Easy menu</title>
@@ -16,20 +16,22 @@
   <script type="importmap">
 {
   "imports": {
-    "./app.js": "./app.js?v=1.0.0",
-    "./lib/art.js": "./lib/art.js?v=1.0.0",
-    "./lib/binary.js": "./lib/binary.js?v=1.0.0",
-    "./lib/browser-fs.js": "./lib/browser-fs.js?v=1.0.0",
-    "./lib/images.js": "./lib/images.js?v=1.0.0",
-    "./lib/notes.js": "./lib/notes.js?v=1.0.0",
-    "./lib/prepare.js": "./lib/prepare.js?v=1.0.0",
-    "./lib/rules.js": "./lib/rules.js?v=1.0.0",
-    "./lib/scan.js": "./lib/scan.js?v=1.0.0",
-    "./lib/tables.js": "./lib/tables.js?v=1.0.0"
+    "./app.js": "./app.js?v=1.1.0",
+    "./lib/art.js": "./lib/art.js?v=1.1.0",
+    "./lib/binary.js": "./lib/binary.js?v=1.1.0",
+    "./lib/browser-fs.js": "./lib/browser-fs.js?v=1.1.0",
+    "./lib/genres.js": "./lib/genres.js?v=1.1.0",
+    "./lib/images.js": "./lib/images.js?v=1.1.0",
+    "./lib/lists.js": "./lib/lists.js?v=1.1.0",
+    "./lib/notes.js": "./lib/notes.js?v=1.1.0",
+    "./lib/prepare.js": "./lib/prepare.js?v=1.1.0",
+    "./lib/rules.js": "./lib/rules.js?v=1.1.0",
+    "./lib/scan.js": "./lib/scan.js?v=1.1.0",
+    "./lib/tables.js": "./lib/tables.js?v=1.1.0"
   }
 }
   </script>
-  <script type="module" src="app.js?v=1.0.0"></script>
+  <script type="module" src="app.js?v=1.1.0"></script>
 </head>
 <body>
 <main>
@@ -44,6 +46,11 @@
       <p class="hint">Use this if Chrome refuses the drive root in the folder picker. Allow read and write access.</p>
     </div>
     <p id="card-name">No card selected.</p>
+    <div id="folder-lists" hidden>
+      <h3>Your folders can be lists too</h3>
+      <p>Choose the folders you want to see as lists on the console.</p>
+      <div id="folders"></div>
+    </div>
   </section>
   <section aria-labelledby="covers-title">
     <h2 id="covers-title">2. Add covers <span>(optional)</span></h2>
@@ -63,7 +70,7 @@
   </section>
   <section aria-labelledby="prepare-title">
     <h2 id="prepare-title">4. Prepare the card</h2>
-    <p>Keep this page open and leave the card connected until it finishes. Nothing is written until the list and covers are ready.</p>
+    <p>Keep this page open and leave the card connected until it finishes. Nothing is written until the list and covers are ready. The list holds up to 8,192 games.</p>
     <button id="prepare" class="primary" disabled>Prepare card</button>
     <button id="cancel" hidden>Cancel</button>
     <progress id="progress" max="1" value="0" aria-label="Preparation progress"></progress>

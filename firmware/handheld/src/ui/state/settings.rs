@@ -120,6 +120,11 @@ mod settings {
                 choices: &["Classic", "Easy"],
             },
             Entry::List {
+                name: "Lists",
+                key: &keys::LISTS_STYLE,
+                choices: crate::ui::games_tags::Style::NAMES,
+            },
+            Entry::List {
                 name: "Startup Action",
                 key: &keys::STARTUP_ACTION,
                 choices: &["Main Menu", "Run Cartridge"],

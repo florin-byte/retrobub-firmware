@@ -1,0 +1,933 @@
+[
+  {
+    "filename": "The Addams Family (USA).gba",
+    "key": "addamfamily",
+    "hash": 836547762,
+    "genres": 1,
+    "arcade": 0
+  },
+  {
+    "filename": "Addams Family, The (World).gb",
+    "key": "addamfamily",
+    "hash": 836547762,
+    "genres": 1,
+    "arcade": 0
+  },
+  {
+    "filename": "Pokémon (USA).gb",
+    "key": "pokemon",
+    "hash": 817898526,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Pokémon (USA).gb",
+    "key": "pokemon",
+    "hash": 817898526,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Café.gb",
+    "key": "cafe",
+    "hash": 3070856776,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Café.gb",
+    "key": "cafe",
+    "hash": 3070856776,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Æther.gb",
+    "key": "ther",
+    "hash": 3777159978,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Straße.gb",
+    "key": "trae",
+    "hash": 1300264217,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "日本語.gba",
+    "key": "",
+    "hash": 2166136261,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "雪.gb",
+    "key": "",
+    "hash": 2166136261,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "（日本語）.gb",
+    "key": "",
+    "hash": 2166136261,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "The A An.gb",
+    "key": "",
+    "hash": 2166136261,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game (USA.gb",
+    "key": "gameua",
+    "hash": 2631474229,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game [Beta.gb",
+    "key": "gamebeta",
+    "hash": 2138024989,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game (USA] extra.gb",
+    "key": "gameextra",
+    "hash": 2645340491,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game [a) extra.gb",
+    "key": "gameextra",
+    "hash": 2645340491,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game (one (two) three).gb",
+    "key": "gamethree",
+    "hash": 227622565,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game [one [two] three].gb",
+    "key": "gamethree",
+    "hash": 227622565,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game (USA) [!].gb",
+    "key": "game",
+    "hash": 1112135431,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game (USA) middle [hack] End.gb",
+    "key": "gamemiddleend",
+    "hash": 3297946775,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game # alternate.gb",
+    "key": "game",
+    "hash": 1112135431,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game#alternate.gb",
+    "key": "gamealternate",
+    "hash": 873583603,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game #1.gb",
+    "key": "game1",
+    "hash": 2419968514,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "001 Sonic.gb",
+    "key": "onic",
+    "hash": 2945968776,
+    "genres": 2,
+    "arcade": 0
+  },
+  {
+    "filename": "123 sonic.gb",
+    "key": "onic",
+    "hash": 2945968776,
+    "genres": 2,
+    "arcade": 0
+  },
+  {
+    "filename": "12 Sonic.gb",
+    "key": "12onic",
+    "hash": 1165626919,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "1234 Sonic.gb",
+    "key": "1234onic",
+    "hash": 3822384144,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "001 2 Fast.gb",
+    "key": "0012fat",
+    "hash": 3656271401,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "001Sonic.gb",
+    "key": "001onic",
+    "hash": 537055565,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game v1.2.gb",
+    "key": "game",
+    "hash": 1112135431,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game 1.23 beta.gb",
+    "key": "game",
+    "hash": 1112135431,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game V2.0 build.gb",
+    "key": "game",
+    "hash": 1112135431,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game 12.3.gb",
+    "key": "game123",
+    "hash": 1662184345,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game v12.3.gb",
+    "key": "gamev123",
+    "hash": 3291009741,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game x1.2.gb",
+    "key": "gamex12",
+    "hash": 4148161170,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game 1.2x.gb",
+    "key": "game12x",
+    "hash": 2819840056,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game v1.2.3.gb",
+    "key": "game",
+    "hash": 1112135431,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "v1.0.gb",
+    "key": "",
+    "hash": 2166136261,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Disney's Aladdin.gba",
+    "key": "aladdin",
+    "hash": 3723696272,
+    "genres": 1,
+    "arcade": 0
+  },
+  {
+    "filename": "Disney-Pixar Cars.gba",
+    "key": "car",
+    "hash": 74733793,
+    "genres": 7,
+    "arcade": 0
+  },
+  {
+    "filename": "Classic NES Series - Zelda.gba",
+    "key": "zelda",
+    "hash": 3473247979,
+    "genres": 35,
+    "arcade": 0
+  },
+  {
+    "filename": "Classic NES - Zelda.gba",
+    "key": "zelda",
+    "hash": 3473247979,
+    "genres": 35,
+    "arcade": 0
+  },
+  {
+    "filename": "Famicom Mini: Zelda.gba",
+    "key": "zelda",
+    "hash": 3473247979,
+    "genres": 35,
+    "arcade": 0
+  },
+  {
+    "filename": "Classic NES Series II.gba",
+    "key": "2",
+    "hash": 923577301,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "The Classic NES Zelda.gba",
+    "key": "claicnezelda",
+    "hash": 3014743776,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Classical NES Zelda.gba",
+    "key": "claicalnezelda",
+    "hash": 3124123511,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "O'Brien & The Frog.gb",
+    "key": "obrienandfrog",
+    "hash": 2999717185,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Rock&Roll.gb",
+    "key": "rockandroll",
+    "hash": 1181135342,
+    "genres": 7,
+    "arcade": 0
+  },
+  {
+    "filename": "The Legend of Zelda.gb",
+    "key": "legendofzelda",
+    "hash": 1316879227,
+    "genres": 35,
+    "arcade": 0
+  },
+  {
+    "filename": "An Adventure of a Hero.gb",
+    "key": "adventureofhero",
+    "hash": 2020758926,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Final Fantasy II.gba",
+    "key": "finalfantay2",
+    "hash": 3114101792,
+    "genres": 4,
+    "arcade": 0
+  },
+  {
+    "filename": "Final Fantasy III.gba",
+    "key": "finalfantay3",
+    "hash": 3130879411,
+    "genres": 4,
+    "arcade": 0
+  },
+  {
+    "filename": "Final Fantasy IV.gba",
+    "key": "finalfantay4",
+    "hash": 3214767506,
+    "genres": 4,
+    "arcade": 0
+  },
+  {
+    "filename": "Final Fantasy V.gba",
+    "key": "finalfantayv",
+    "hash": 2107444652,
+    "genres": 4,
+    "arcade": 0
+  },
+  {
+    "filename": "Final Fantasy VI.gba",
+    "key": "finalfantay6",
+    "hash": 3181212268,
+    "genres": 4,
+    "arcade": 0
+  },
+  {
+    "filename": "Final Fantasy VII.gba",
+    "key": "finalfantay7",
+    "hash": 3197989887,
+    "genres": 4,
+    "arcade": 0
+  },
+  {
+    "filename": "Final Fantasy VIII.gba",
+    "key": "finalfantay8",
+    "hash": 3281877982,
+    "genres": 4,
+    "arcade": 0
+  },
+  {
+    "filename": "Final Fantasy IX.gba",
+    "key": "finalfantay9",
+    "hash": 3298655601,
+    "genres": 4,
+    "arcade": 0
+  },
+  {
+    "filename": "I II III IV V VI VII VIII IX X.gb",
+    "key": "i234v6789x",
+    "hash": 773308331,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "civil viiian.gb",
+    "key": "civilviiian",
+    "hash": 3303593552,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "007 James Bond.gb",
+    "key": "jamebond",
+    "hash": 1769702063,
+    "genres": 2,
+    "arcade": 0
+  },
+  {
+    "filename": "007 007.gb",
+    "key": "007007",
+    "hash": 3008493067,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "001 The Game.gb",
+    "key": "game",
+    "hash": 1112135431,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Dr. Mario (USA).gb",
+    "key": "drmario",
+    "hash": 203567165,
+    "genres": 6,
+    "arcade": 0
+  },
+  {
+    "filename": "Game.English.gba",
+    "key": "gameenglih",
+    "hash": 514569074,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Game.gba.zip",
+    "key": "gamegba",
+    "hash": 2060313989,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "folder.with.dots/Game.gb",
+    "key": "game",
+    "hash": 1112135431,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "dir/日本語.gba",
+    "key": "",
+    "hash": 2166136261,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "GAME.GB",
+    "key": "game",
+    "hash": 1112135431,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Sonic the Hedgehog (USA).gba",
+    "key": "onichedgehog",
+    "hash": 2607837101,
+    "genres": 1,
+    "arcade": 0
+  },
+  {
+    "filename": "Super Mario Land (World).gb",
+    "key": "upermarioland",
+    "hash": 3311598664,
+    "genres": 1,
+    "arcade": 0
+  },
+  {
+    "filename": "Tetris (World).gb",
+    "key": "tetri",
+    "hash": 1781818251,
+    "genres": 6,
+    "arcade": 0
+  },
+  {
+    "filename": "Advance Wars (USA).gba",
+    "key": "advancewar",
+    "hash": 3164876013,
+    "genres": 5,
+    "arcade": 0
+  },
+  {
+    "filename": "No Extension",
+    "key": "noextenion",
+    "hash": 694177672,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "title.v1.0",
+    "key": "titlev1",
+    "hash": 775150676,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Tést ＆ Ａ Game.gb",
+    "key": "tetandgame",
+    "hash": 1192932865,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "１２３ Sonic.gb",
+    "key": "onic",
+    "hash": 2945968776,
+    "genres": 2,
+    "arcade": 0
+  },
+  {
+    "filename": "roms/gba/Racing/Unknown Title.gba",
+    "key": "unknowntitle",
+    "hash": 301213909,
+    "genres": 120,
+    "arcade": 0
+  },
+  {
+    "filename": "roms/gba/RPG/Unknown Title.gba",
+    "key": "unknowntitle",
+    "hash": 301213909,
+    "genres": 84,
+    "arcade": 0
+  },
+  {
+    "filename": "roms/gba/Fighting/Unknown Title.gba",
+    "key": "unknowntitle",
+    "hash": 301213909,
+    "genres": 169,
+    "arcade": 0
+  },
+  {
+    "filename": "roms/gba/Platformers/Unknown Title.gba",
+    "key": "unknowntitle",
+    "hash": 301213909,
+    "genres": 1,
+    "arcade": 0
+  },
+  {
+    "filename": "roms/gba/Puzzle/Unknown Title.gba",
+    "key": "unknowntitle",
+    "hash": 301213909,
+    "genres": 6,
+    "arcade": 0
+  },
+  {
+    "filename": "roms/gba/Shooters/Unknown Title.gba",
+    "key": "unknowntitle",
+    "hash": 301213909,
+    "genres": 11,
+    "arcade": 0
+  },
+  {
+    "filename": "roms/gba/Pinball/Unknown Title.gba",
+    "key": "unknowntitle",
+    "hash": 301213909,
+    "genres": 13,
+    "arcade": 0
+  },
+  {
+    "filename": "roms/gba/Action Adventure/Unknown Title.gba",
+    "key": "unknowntitle",
+    "hash": 301213909,
+    "genres": 50,
+    "arcade": 0
+  },
+  {
+    "filename": "roms/gba/Platform Puzzle/Unknown Title.gba",
+    "key": "unknowntitle",
+    "hash": 301213909,
+    "genres": 1,
+    "arcade": 0
+  },
+  {
+    "filename": "roms/gba/00 Top 20/Unknown Title.gba",
+    "key": "unknowntitle",
+    "hash": 301213909,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Pokemon Emerald.gba",
+    "key": "pokemonemerald",
+    "hash": 2338775966,
+    "genres": 4,
+    "arcade": 0
+  },
+  {
+    "filename": "Pokemon - Emerald Version (USA, Europe).gba",
+    "key": "pokemonemerald",
+    "hash": 2338775966,
+    "genres": 4,
+    "arcade": 0
+  },
+  {
+    "filename": "POKEMON_EMERALD.gba",
+    "key": "pokemonemerald",
+    "hash": 2338775966,
+    "genres": 4,
+    "arcade": 0
+  },
+  {
+    "filename": "MEGAMANLEGENDS2.gba",
+    "key": "megamanlegend2",
+    "hash": 1925109706,
+    "genres": 35,
+    "arcade": 0
+  },
+  {
+    "filename": "TheLionKing.gba",
+    "key": "thelionking",
+    "hash": 3505355697,
+    "genres": 1,
+    "arcade": 0
+  },
+  {
+    "filename": "Zelda - Links Awakening.gb",
+    "key": "zeldalinkawakening",
+    "hash": 1559794364,
+    "genres": 35,
+    "arcade": 0
+  },
+  {
+    "filename": "SMB3.nes",
+    "key": "mb3",
+    "hash": 614832871,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "mslug.neo",
+    "key": "mlug",
+    "hash": 2992111012,
+    "genres": 43,
+    "arcade": 0
+  },
+  {
+    "filename": "sf2.rom",
+    "key": "f2",
+    "hash": 388133425,
+    "genres": 9,
+    "arcade": 0
+  },
+  {
+    "filename": "galaga.zip",
+    "key": "galaga",
+    "hash": 2536193806,
+    "genres": 11,
+    "arcade": 1
+  },
+  {
+    "filename": "Namco Museum (USA).gba",
+    "key": "namcomueum",
+    "hash": 140500768,
+    "genres": 0,
+    "arcade": 1
+  },
+  {
+    "filename": "Tetris 5.gb",
+    "key": "tetri5",
+    "hash": 4000908314,
+    "genres": 6,
+    "arcade": 0
+  },
+  {
+    "filename": "FIFA 2009.gba",
+    "key": "fifa2009",
+    "hash": 1637805216,
+    "genres": 8,
+    "arcade": 0
+  },
+  {
+    "filename": "Metal Gear Solid (Disc 1).cue",
+    "key": "metalgearolid",
+    "hash": 3574100121,
+    "genres": 35,
+    "arcade": 0
+  },
+  {
+    "filename": "Metal Gear Solid CD2.cue",
+    "key": "metalgearolidcd2",
+    "hash": 335018756,
+    "genres": 35,
+    "arcade": 0
+  },
+  {
+    "filename": "roms/gba/Sakura Taisen/SAKURA_CD1.CUE",
+    "key": "akuracd1",
+    "hash": 1090543721,
+    "genres": 3,
+    "arcade": 0
+  },
+  {
+    "filename": "roms/gba/Unheard Of Thing/disc1.chd",
+    "key": "dic1",
+    "hash": 2402816690,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "roms/gba/disc1.chd",
+    "key": "dic1",
+    "hash": 2402816690,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "roms/gba/RPG/Unheard Of Thing.gba",
+    "key": "unheardofthing",
+    "hash": 4273312109,
+    "genres": 84,
+    "arcade": 0
+  },
+  {
+    "filename": "roms/gba/Arcade Classics/Pro Pool.gba",
+    "key": "propool",
+    "hash": 4253125862,
+    "genres": 8,
+    "arcade": 1
+  },
+  {
+    "filename": "roms/gba/Arcade Classics/Unheard Of Thing.gba",
+    "key": "unheardofthing",
+    "hash": 4273312109,
+    "genres": 0,
+    "arcade": 1
+  },
+  {
+    "filename": "roms/gba/Puzzle/Sonic Advance.gba",
+    "key": "onicadvance",
+    "hash": 4092744442,
+    "genres": 1,
+    "arcade": 0
+  },
+  {
+    "filename": "2 Games in 1 - Dr. Mario & Puzzle League.gba",
+    "key": "2gamein1drmarioandpuzzleleague",
+    "hash": 3229529673,
+    "genres": 6,
+    "arcade": 0
+  },
+  {
+    "filename": "2-in-1 - Paperboy & Rampage.gba",
+    "key": "2in1paperboyandrampage",
+    "hash": 2694360713,
+    "genres": 2,
+    "arcade": 1
+  },
+  {
+    "filename": "Battletoads & Double Dragon.nes",
+    "key": "battletoadanddoubledragon",
+    "hash": 558453846,
+    "genres": 42,
+    "arcade": 0
+  },
+  {
+    "filename": "Unheard Of Thing & Super Mario World.gba",
+    "key": "unheardofthingandupermarioworld",
+    "hash": 1290669384,
+    "genres": 1,
+    "arcade": 0
+  },
+  {
+    "filename": "Sonic The Hedgehog 32X.md",
+    "key": "onichedgehog32x",
+    "hash": 2406790688,
+    "genres": 1,
+    "arcade": 0
+  },
+  {
+    "filename": "Mario Bros. 2 # NES.nes",
+    "key": "mariobro2",
+    "hash": 1885441418,
+    "genres": 1,
+    "arcade": 0
+  },
+  {
+    "filename": "Star Trek_ Unheard Of.gba",
+    "key": "tartrekunheardof",
+    "hash": 700030190,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Final Fantasy XII.gba",
+    "key": "finalfantay12",
+    "hash": 3604529649,
+    "genres": 4,
+    "arcade": 0
+  },
+  {
+    "filename": "Final Fantasy Xyz.gba",
+    "key": "finalfantayxyz",
+    "hash": 2338589325,
+    "genres": 4,
+    "arcade": 0
+  },
+  {
+    "filename": "Game: The Sequel.gba",
+    "key": "gameequel",
+    "hash": 3544467465,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Railroad Thing - Gold Edition.gba",
+    "key": "railroadthinggoldedition",
+    "hash": 3046428147,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "test.cue",
+    "key": "tet",
+    "hash": 2801914290,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "a.gba",
+    "key": "",
+    "hash": 2166136261,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "S.gba",
+    "key": "",
+    "hash": 2166136261,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "Disney's Aladdin.gba",
+    "key": "aladdin",
+    "hash": 3723696272,
+    "genres": 1,
+    "arcade": 0
+  },
+  {
+    "filename": "Unheard - Disney's Aladdin.gba",
+    "key": "unheardaladdin",
+    "hash": 3266060521,
+    "genres": 1,
+    "arcade": 0
+  },
+  {
+    "filename": "Unheard ~ Donkey Kong Country.gba",
+    "key": "unhearddonkeykongcountry",
+    "hash": 645396391,
+    "genres": 1,
+    "arcade": 0
+  },
+  {
+    "filename": "Unheard / Donkey Kong Country.gba",
+    "key": "donkeykongcountry",
+    "hash": 4043595950,
+    "genres": 1,
+    "arcade": 0
+  },
+  {
+    "filename": "Street Fighter 2 - Unheard Edition.gba",
+    "key": "treetfighter2unheardedition",
+    "hash": 1031282395,
+    "genres": 9,
+    "arcade": 0
+  },
+  {
+    "filename": "007 James Bond - the Duel # GG.gg",
+    "key": "jamebondduel",
+    "hash": 522099525,
+    "genres": 33,
+    "arcade": 0
+  },
+  {
+    "filename": "Mega Man X (USA) [!].sfc",
+    "key": "megamanx",
+    "hash": 3699636191,
+    "genres": 33,
+    "arcade": 0
+  },
+  {
+    "filename": "Unheard Of Thing 4.gba",
+    "key": "unheardofthing4",
+    "hash": 1356058395,
+    "genres": 0,
+    "arcade": 0
+  },
+  {
+    "filename": "_ - Tetris.gb",
+    "key": "tetri",
+    "hash": 1781818251,
+    "genres": 6,
+    "arcade": 0
+  },
+  {
+    "filename": ":  - _ .gb",
+    "key": "",
+    "hash": 2166136261,
+    "genres": 0,
+    "arcade": 0
+  }
+]

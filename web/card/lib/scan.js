@@ -1,5 +1,6 @@
-import { FOLDERS, NEVER_GAMES } from './tables.js';
+import { NEVER_GAMES } from './tables.js';
 import { compare, keyName, extension, join, NO_THUMB, setTitles } from './rules.js';
+import { loadGenres, gameGenres, readOwnGenres, isCoreFolder, readFolders, foundFolders } from './genres.js';
 
 const tags = Object.fromEntries(['GB', 'GBA', 'SMS', 'GG', 'Lynx', 'MD', 'SNES', 'NES',
   'Saturn', 'Jaguar', 'Dreamcast'].map((name, index) => [`${index < 2 ? 'Game' : 'Retro'}-Bub.${name}`,
@@ -124,10 +125,7 @@ export async function scanGames(fs, cores, { signal, progress = () => {} } = {})
       let choices = extensions.get(suffix);
       if (choices.length > 1) {
         for (const parent of root.split('/').reverse()) {
-          const matches = choices.filter(index =>
-            // A core without folder names of its own: the folder named as the last part of its id.
-            (FOLDERS[cores[index].tag] ?? [cores[index].id.split('.').at(-1).toLowerCase()])
-              .includes(parent.toLowerCase()));
+          const matches = choices.filter(index => isCoreFolder(parent, cores[index]));
           if (matches.length) {
             choices = matches;
             break;
@@ -161,7 +159,12 @@ export async function scanGames(fs, cores, { signal, progress = () => {} } = {})
 }
 
 export async function scanCard(fs, options = {}) {
+  const genres = options.genres ?? await loadGenres();
   const warnings = [];
   const cores = await readCores(fs, options.signal, warnings);
-  return { ...await scanGames(fs, cores, options), warnings };
+  const scan = await scanGames(fs, cores, options);
+  const own = readOwnGenres(await optionalRead(fs, 'games/genres.txt') ?? new Uint8Array());
+  for (const game of scan.games) [game.genres, game.arcade] = gameGenres(game.relative, cores[game.core], genres, own);
+  const folderStates = readFolders(text(await optionalRead(fs, 'games/folders.txt') ?? new Uint8Array()));
+  return { ...scan, warnings, folderStates, folders: foundFolders(scan.games, cores, folderStates) };
 }

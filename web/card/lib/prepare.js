@@ -5,6 +5,8 @@ import { cardArtIndex, collectImages, externalArtIndex,
 import { thumbnail, consolePicture } from './images.js';
 import { makeIndex, makeThumbs, oldCovers } from './binary.js';
 import { notesText, reportTitle, resultOutcome } from './notes.js';
+import { foldersText } from './genres.js';
+import { listNotices } from './lists.js';
 
 export async function readArt(fs, path) {
   let data;
@@ -37,14 +39,20 @@ export function reportText(prepared) {
 
 export async function prepareCard(card, {
   scan, external, download = true, redownload = false, decode, fetch, cache, signal,
-  progress = () => {}, icons = new Map(), board,
+  progress = () => {}, icons = new Map(), board, genres, folderChoices = new Map(),
 } = {}) {
   checkAbort(signal);
-  scan ??= await scanCard(card, { signal, progress });
+  scan ??= await scanCard(card, { signal, progress, genres });
   const cores = scan.cores;
   const games = scan.games.map(game => ({ ...game, thumb: NO_THUMB }));
   const skipped = scan.skipped.map(entry => ({ ...entry }));
   const warnings = [...(scan.warnings ?? [])];
+  warnings.push(...await listNotices(card, games));
+  const folderStates = new Map(scan.folderStates);
+  for (const folder of scan.folders ?? []) {
+    folderStates.set(folder.name, folderChoices.get(folder.name) ?? folder.enabled);
+  }
+  const foldersData = new TextEncoder().encode(foldersText(folderStates));
   const warn = (message, kind) => {
     if (!warnings.some(note => note.message === message && note.kind === kind)) {
       warnings.push({ kind, message });
@@ -250,7 +258,9 @@ export async function prepareCard(card, {
     games, cores, skipped: skipped.sort((first, second) =>
       compare(first.path, second.path) || compare(first.message, second.message)),
     warnings, notes, downloads, outcome: resultOutcome(downloads), summary,
-    index: makeIndex(games, cores), thumbs: makeThumbs(pictures), consoles,
+    index: makeIndex(games, cores), thumbs: makeThumbs(pictures), consoles, foldersData,
+    folderStates, folders: (scan.folders ?? []).map(folder =>
+      ({ ...folder, enabled: folderStates.get(folder.name) })),
   };
   result.report = new TextEncoder().encode(reportText(result));
   checkAbort(signal);
@@ -278,6 +288,7 @@ export async function writePrepared(card, prepared, { signal, progress = () => {
       else await card.write(path, bytes);
     }
     await card.write('games/index-report.txt', prepared.report);
+    await card.write('games/folders.txt', prepared.foldersData);
     await card.write('games/index.rbg', prepared.index);
     await card.remove('games/index.rbg.old');
   } catch (cause) {

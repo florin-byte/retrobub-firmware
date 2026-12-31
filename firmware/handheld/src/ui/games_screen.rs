@@ -10,10 +10,16 @@
 
 use core::cell::RefCell;
 use core::fmt::Write as _;
-use std::io::{Read, Seek};
+use std::io::{self, Read, Seek};
+use std::path::Path;
+use std::sync::Arc;
 
 use super::draw::{corner, Pixel, Rect, Span, StackStr, FONT10, FONT12, FONT12B};
 use super::game_screen::Key;
+use super::games_keys;
+use super::games_lists::{self, Filter, Overview, FAVORITES};
+use super::games_panels::{self, Did, Edit, Panels, PREVIEW, PREVIEWS};
+use super::games_tags::Style;
 use super::games_index::{self, ConsoleList, Found, Game, Index, Thumbs, NO_THUMB};
 
 /// GB-434: where the page that prepares the card is (`web/card`), as shown to the user.
@@ -57,9 +63,7 @@ pub enum Action {
     Consoles,
     /// Start this game of the index.
     Run(u32),
-    /// GB-392: X: this game of the index is a favorite (true), or not any more.
-    Favorite(u32, bool),
-    /// GB-392: Y: the other list is shown; the title of the screen has changed.
+    /// GB-392: other games are listed, or a panel is; the title of the screen has changed.
     View,
 }
 
@@ -68,28 +72,18 @@ pub enum Action {
 enum View {
     /// The games played last, then all of them.
     All,
-    Favorites,
+    /// GB-435: the games of the list `filter`.
+    List,
     /// GB-395: the games whose title has the text that was typed.
     Search,
 }
-
-/// GB-395: the keys of the search: `SEARCH_KEYS` (A-Z, 0-9 in a grid six wide, then the space)
-/// and the key that deletes.
-const KEY_SPACE: usize = 36;
-const KEY_DELETE: usize = 37;
-const KEY_COLUMNS: usize = 6;
-const KEY_W: i32 = 13;
-const KEY_H: i32 = 14;
-/// The plate of the keys.
-const KEYS_W: i32 = KEY_COLUMNS as i32 * KEY_W + 8;
-const KEYS_H: i32 = 7 * KEY_H + 4;
-/// The longest text to look for.
-const SEARCH_TEXT: usize = 16;
 
 /// The room for the title of the screen, between the clock and the battery.
 const TITLE_ROOM: i32 = 160;
 /// GB-391: how long the letter stays over the list after the button that showed it.
 const LETTER_MS: u32 = 600;
+/// GB-435: how long what was done to a list is told.
+const NOTE_MS: u32 = 2000;
 /// The letter's plate.
 const LETTER_BOX: i32 = 48;
 /// A star, 7 x 7.
@@ -135,8 +129,10 @@ pub struct Opened {
     pub tags: Vec<[u8; 4]>,
     /// The games played last, as places in the index: the first rows of the list.
     pub recent: Vec<u32>,
-    /// GB-392: the favorites among the games listed, as places in the index, in its order.
-    pub favorites: Vec<u32>,
+    /// GB-392: the favorites, as places in the index, in its order.
+    pub favorites: Vec<u16>,
+    /// GB-435: as `letters`, for all the games of the index.
+    pub index_letters: [u32; 26],
     /// The size of a picture, or (0, 0) without pictures.
     pub thumb: (usize, usize),
     /// The games are those of a console's list: which game of the index a row is, the card says.
@@ -174,9 +170,26 @@ pub struct GamesScreen {
     /// The games played last, as places in the index: the first rows of the list.
     recent: Vec<u32>,
     /// GB-392: the favorites, as places in the index, in its order.
-    favorites: Vec<u32>,
+    favorites: Vec<u16>,
     view: View,
-    /// The list of all games as it was left for the favorites.
+    /// GB-435: the list whose games are shown, and those games, as places in the index.
+    filter: Filter,
+    picked: Arc<Vec<u16>>,
+    /// The card has not said yet which games they are.
+    picking: bool,
+    /// The games taken out of the list since it was opened: they stay, struck through.
+    gone: Vec<u16>,
+    /// The game to select when the list is there.
+    find: Option<u32>,
+    /// The game that was started, the list it was started from: the screen comes back to them.
+    resume: Option<(Filter, u32)>,
+    panels: Panels,
+    /// A change of the lists that is to be written.
+    edit: Option<Edit>,
+    /// What is told of the last change, and for how long yet.
+    note: Option<String>,
+    note_ms: u32,
+    /// The list of all games as it was left for another.
     all: List,
     /// GB-391: repeats of the button that is held.
     held: u16,
@@ -199,6 +212,7 @@ pub struct GamesScreen {
     /// The list the search was opened from.
     back: (View, List),
     letters: [u32; 26],
+    index_letters: [u32; 26],
     tags: Vec<[u8; 4]>,
     /// The size of a picture (0: the card has none).
     thumb: (i32, i32),
@@ -220,12 +234,19 @@ pub struct Wanted {
     /// Rows: the place in the list and the game.
     pub rows: Vec<(usize, Ask)>,
     pub cover: Option<u32>,
-    /// GB-395: the text to look for in the titles.
-    pub search: Option<String>,
+    /// GB-395: the text to look for in the titles, among these games if it is a list's.
+    pub search: Option<(String, Option<Arc<Vec<u16>>>)>,
+    /// GB-435: a change to write; the lists there are; those a game is in; the games of a list;
+    /// a few pictures of a list.
+    pub edit: Option<Edit>,
+    pub overview: bool,
+    pub holds: Option<u32>,
+    pub pick: Option<Filter>,
+    pub preview: Option<Filter>,
 }
 
 impl GamesScreen {
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         GamesScreen {
             active: false,
             screen: Rect::new(0, 0, 0, 0),
@@ -236,6 +257,16 @@ impl GamesScreen {
             recent: Vec::new(),
             favorites: Vec::new(),
             view: View::All,
+            filter: Filter::All,
+            picked: Arc::new(Vec::new()),
+            picking: false,
+            gone: Vec::new(),
+            find: None,
+            resume: None,
+            panels: Panels::new(),
+            edit: None,
+            note: None,
+            note_ms: 0,
             all: List::new(true),
             held: 0,
             letter: None,
@@ -250,6 +281,7 @@ impl GamesScreen {
             typed: false,
             back: (View::All, List::new(true)),
             letters: [0; 26],
+            index_letters: [0; 26],
             tags: Vec::new(),
             thumb: (0, 0),
             list: List::new(true),
@@ -285,6 +317,13 @@ impl GamesScreen {
             self.hits = Vec::new();
             self.text = String::new();
             self.view = View::All;
+            self.filter = Filter::All;
+            self.picked = Arc::default();
+            self.gone = Vec::new();
+            self.panels.close();
+            self.panels.forget();
+            self.edit = None;
+            self.note = None;
             self.letter = None;
             self.what = What::Opening;
             return false;
@@ -306,6 +345,12 @@ impl GamesScreen {
     /// GB-390: list only the games of a console (None: all games). Before the screen is shown.
     pub fn set_console(&mut self, console: Option<Console>) {
         self.console = console;
+        self.resume = None;
+    }
+
+    /// GB-435: how the lists look (a setting).
+    pub fn set_style(&mut self, style: Style) {
+        self.panels.set_style(style);
     }
 
     pub fn console(&self) -> Option<&Console> {
@@ -316,10 +361,13 @@ impl GamesScreen {
     pub fn title(&self) -> String {
         let name = self.console.as_ref().map_or("Games", |c| c.name.as_str());
         match (self.what, self.view, &self.console) {
-            (What::Ready, View::Favorites, _) => {
-                let title = format!("{name} - Favorites ({})", self.favorites.len());
+            (What::Ready, _, _) if self.panels.is_open() => self.panels.title(),
+            (What::Ready, View::List, _) => {
+                let list = games_panels::name_of(&self.filter);
+                let n = if self.picking { String::new() } else { format!(" ({})", self.picked.len()) };
+                let title = if self.console.is_some() { format!("{name} - {list}{n}") } else { format!("{list}{n}") };
                 // A long console's name leaves no room between the clock and the battery.
-                if FONT12.text_width(&title) <= TITLE_ROOM { title } else { format!("Favorites ({})", self.favorites.len()) }
+                if FONT12.text_width(&title) <= TITLE_ROOM { title } else { format!("{list}{n}") }
             }
             // GB-397: the games found, listed as any others.
             (What::Ready, View::Search, _) if self.in_results => {
@@ -328,8 +376,9 @@ impl GamesScreen {
                 if FONT12.text_width(&title) <= TITLE_ROOM { title } else { games }
             }
             (What::Ready, View::Search, _) => {
-                let title = format!("{name} - Search");
-                if self.console.is_some() && FONT12.text_width(&title) <= TITLE_ROOM { title } else { "Search".to_string() }
+                let of = if self.back.0 == View::List { games_panels::name_of(&self.filter) } else { name };
+                let title = format!("{of} - Search");
+                if (self.console.is_some() || self.back.0 == View::List) && FONT12.text_width(&title) <= TITLE_ROOM { title } else { "Search".to_string() }
             }
             (What::Ready, View::All, Some(_)) => format!("{name}: {} game{}", self.games, if self.games == 1 { "" } else { "s" }),
             _ => name.to_string(),
@@ -350,7 +399,17 @@ impl GamesScreen {
         self.tags = opened.tags;
         self.recent = opened.recent;
         self.favorites = opened.favorites;
-        self.view = View::All;
+        self.index_letters = opened.index_letters;
+        // GB-435: after a game, the list it was started from, at the game.
+        (self.filter, self.find) = match self.resume.take() {
+            Some((filter, game)) if filter != Filter::All => (filter, Some(game)),
+            _ => (Filter::All, None),
+        };
+        self.picking = self.filter != Filter::All;
+        self.view = if self.picking { View::List } else { View::All };
+        self.picked = Arc::default();
+        self.gone.clear();
+        self.all = List::new(true);
         self.letter = None;
         self.held = 0;
         self.listed = opened.listed;
@@ -373,7 +432,7 @@ impl GamesScreen {
     /// The game on row `at` of the list.
     fn game_at(&self, at: usize) -> Ask {
         match self.view {
-            View::Favorites => return Ask::Game(self.favorites.get(at).copied().unwrap_or(u32::MAX)),
+            View::List => return Ask::Game(self.picked.get(at).map_or(u32::MAX, |&g| g as u32)),
             View::Search => return Ask::Game(self.hits.get(at).copied().unwrap_or(u32::MAX)),
             View::All => {}
         }
@@ -388,13 +447,13 @@ impl GamesScreen {
     fn count(&self) -> usize {
         match self.view {
             View::All => self.recent.len() + self.games as usize,
-            View::Favorites => self.favorites.len(),
+            View::List => self.picked.len(),
             View::Search => self.hits.len(),
         }
     }
 
     fn is_favorite(&self, game: u32) -> bool {
-        self.favorites.binary_search(&game).is_ok()
+        u16::try_from(game).is_ok_and(|game| self.favorites.binary_search(&game).is_ok())
     }
 
     /// The rows in view, first and one past the last.
@@ -417,9 +476,26 @@ impl GamesScreen {
         if !self.active || self.what != What::Ready {
             return Wanted::default();
         }
+        if let Some(edit) = &self.edit {
+            return Wanted { edit: Some(edit.clone()), ..Wanted::default() };
+        }
         // GB-395: the text is looked for first: the rows are those of what it finds.
         if self.view == View::Search && self.waiting {
-            return Wanted { search: Some(self.text.clone()), ..Wanted::default() };
+            let among = (self.back.0 == View::List).then(|| self.picked.clone());
+            return Wanted { search: Some((self.text.clone(), among)), ..Wanted::default() };
+        }
+        // GB-435: a panel hides the list of games; its own needs come one at a time, the pictures
+        // last, so that the buttons do not wait for them.
+        if self.panels.is_open() {
+            let mut wanted = Wanted { overview: self.panels.wants_overview(), ..Wanted::default() };
+            if !wanted.overview {
+                wanted.holds = self.panels.wants_holds();
+                wanted.preview = self.panels.wants_preview().filter(|_| self.thumb.0 > 0);
+            }
+            return wanted;
+        }
+        if self.picking {
+            return Wanted { pick: Some(self.filter.clone()), ..Wanted::default() };
         }
         let (first, last) = self.in_view();
         let rows = (first..last).filter(|&at| self.row(at).is_none()).map(|at| (at, self.game_at(at))).collect();
@@ -427,7 +503,7 @@ impl GamesScreen {
             .then(|| self.list.current().and_then(|at| self.row(at)).map(|r| r.thumb))
             .flatten()
             .filter(|&thumb| self.cover != Some(thumb) && thumb != NO_THUMB);
-        Wanted { rows, cover, search: None }
+        Wanted { rows, cover, ..Wanted::default() }
     }
 
     /// A row that was asked for.
@@ -451,8 +527,12 @@ impl GamesScreen {
     /// out of view goes with the next one that comes, and a picture is kept only if it is still
     /// the selected game's.
     pub fn put(&mut self, loaded: Loaded) {
-        for (at, number, game) in loaded.rows {
-            self.put_row(at, number, game);
+        let unread = loaded.preview.is_none() && loaded.picked.is_none();
+        for (at, ask, number, game) in loaded.rows {
+            // GB-435: the list may be another one by now, with another game at this place.
+            if at < self.count() && self.game_at(at) == ask {
+                self.put_row(at, number, game);
+            }
         }
         if let Some((thumb, pixels)) = loaded.cover {
             if self.wanted().cover == Some(thumb) {
@@ -462,6 +542,98 @@ impl GamesScreen {
         if let Some((text, found)) = loaded.found {
             self.set_found(&text, found);
         }
+        // GB-435
+        if let Some(overview) = loaded.overview {
+            self.panels.set_overview(overview);
+            self.mark_all();
+        }
+        if let Some((game, lists)) = loaded.holds {
+            self.panels.set_holds(game, lists);
+            self.mark_all();
+        }
+        if let Some((list, pictures)) = loaded.preview {
+            self.panels.set_preview(list, pictures);
+            self.mark_all();
+        }
+        if let Some((list, games)) = loaded.picked {
+            self.set_picked(&list, games);
+        }
+        if let Some((edit, result)) = loaded.edited {
+            self.set_edited(edit, result);
+        }
+        if let Some(favorites) = loaded.favorites {
+            self.favorites = favorites;
+            self.mark_all();
+        }
+        if loaded.failed {
+            // Nothing is known about the lists: they are read again the next time.
+            if unread && self.panels.is_open() {
+                self.panels.close();
+                self.panels.forget();
+                self.mark_all();
+            }
+            self.say("The card could not be read".to_string());
+        }
+    }
+
+    /// GB-435: the games of the list that was chosen.
+    fn set_picked(&mut self, list: &Filter, games: Vec<u16>) {
+        if self.view != View::List || !self.picking || *list != self.filter {
+            return;
+        }
+        self.picking = false;
+        self.picked = Arc::new(games);
+        let at = self.find.take().and_then(|game| self.picked.iter().position(|&g| g as u32 == game));
+        let visible = self.view().h;
+        self.list.reset(self.picked.len(), Some(at.unwrap_or(0)), ROW, visible);
+        self.forget_rows();
+    }
+
+    fn set_edited(&mut self, edit: Edit, result: Result<(), games_lists::Error>) {
+        if self.edit.as_ref() != Some(&edit) {
+            return;
+        }
+        self.edit = None;
+        if let Err(error) = result {
+            // A part of it may have been done.
+            self.panels.forget();
+            self.say(error.message().to_string());
+            return;
+        }
+        // The list may be under a search in it.
+        let listed = self.view == View::List || (self.view == View::Search && self.back.0 == View::List);
+        if let Edit::Put { list, game, on } = &edit {
+            if listed && self.filter == Filter::List(list.clone()) {
+                self.gone.retain(|&g| g as u32 != *game);
+                if !on {
+                    self.gone.push(*game as u16);
+                }
+            }
+        }
+        let open = self.panels.is_open();
+        let note = self.panels.changed(&edit);
+        if open {
+            // The list behind the panel may have another name, or be gone.
+            let here = self.panels.here().clone();
+            if matches!(edit, Edit::Rename { .. } | Edit::Delete { .. }) && here != self.filter && self.view == View::List {
+                if here == Filter::All {
+                    self.show_all();
+                } else {
+                    self.filter = here;
+                }
+            }
+            self.say(note);
+        } else if matches!(edit, Edit::Search { .. }) {
+            self.say(note);
+        }
+        self.mark_all();
+    }
+
+    /// Tell something for a moment.
+    fn say(&mut self, note: String) {
+        self.note = Some(note);
+        self.note_ms = NOTE_MS;
+        self.mark_all();
     }
 
     /// GB-395: what the card found for `text` (dropped if the text has changed since).
@@ -478,14 +650,12 @@ impl GamesScreen {
         let visible = self.view().h;
         self.list.reset(self.hits.len(), Some(0), ROW, visible);
         // A key that leads nowhere any more gives the selection to the first one that does.
-        if !self.key_on(self.key) {
-            self.key = (0..=KEY_DELETE).find(|&k| self.key_on(k)).unwrap_or(KEY_DELETE);
-        }
+        self.key = games_keys::still(self.key, |key| self.key_on(key));
         self.restart_marquee();
         self.mark_all();
         // GB-399: the last character there was to type: nothing more can narrow the games down,
         // so they are listed, with their pictures.
-        if std::mem::take(&mut self.typed) && !self.hits.is_empty() && (0..=KEY_SPACE).all(|k| !self.key_on(k)) {
+        if std::mem::take(&mut self.typed) && !self.hits.is_empty() && (0..=games_keys::SPACE).all(|k| !self.key_on(k)) {
             self.show_results(true);
         }
     }
@@ -519,6 +689,9 @@ impl GamesScreen {
         if !pressed {
             return None;
         }
+        if self.panels.is_open() {
+            return self.panel_button(key, repeat);
+        }
         if self.keys_shown() {
             return if self.what == What::Ready { self.search_button(key, repeat) } else { None };
         }
@@ -528,9 +701,18 @@ impl GamesScreen {
             match key {
                 // GB-399: Left too: the list was come to with Right.
                 Key::B | Key::Left => return (!repeat).then(|| self.show_results(false)),
-                Key::Y => return None,
+                // GB-435: the search is kept as a list; one inside a list is not.
+                Key::Y => {
+                    if !repeat && self.back.0 == View::All {
+                        self.edit = Some(Edit::Search { name: games_panels::list_name(&self.text), text: self.text.trim().to_ascii_lowercase() });
+                    }
+                    return Some(Action::View);
+                }
                 _ => {}
             }
+        }
+        if key == Key::B && self.view == View::List && self.what == What::Ready {
+            return (!repeat).then(|| self.open_lists());
         }
         if key == Key::B {
             let back = if self.console.is_some() { Action::Consoles } else { Action::MainMenu };
@@ -540,7 +722,7 @@ impl GamesScreen {
             return None;
         }
         if key == Key::Y {
-            return (!repeat).then(|| self.other_view());
+            return (!repeat).then(|| self.open_lists());
         }
         if self.count() == 0 {
             return None;
@@ -557,9 +739,9 @@ impl GamesScreen {
             Key::Down => self.list.down(ROW, visible),
             Key::Left => self.list.page_up(ROW, visible),
             Key::Right => self.list.page_down(ROW, visible),
-            Key::L if self.view == View::All => self.letter(false),
-            Key::R if self.view == View::All => self.letter(true),
-            Key::X if !repeat => return self.star(),
+            Key::L if self.view != View::Search => self.letter(false),
+            Key::R if self.view != View::Search => self.letter(true),
+            Key::X if !repeat => return self.add(),
             Key::A if !repeat => {
                 let at = self.list.current()?;
                 // A game of a console's list is known once its row was read.
@@ -568,6 +750,7 @@ impl GamesScreen {
                     Ask::Listed(_) => self.row(at)?.game,
                 };
                 self.starting = true;
+                self.resume = Some((if self.view == View::List { self.filter.clone() } else { Filter::All }, game));
                 self.mark_all();
                 return Some(Action::Run(game));
             }
@@ -616,8 +799,16 @@ impl GamesScreen {
         if !self.active || self.starting || self.what != What::Ready {
             return None;
         }
+        if self.panels.is_open() {
+            self.panels.select_key();
+            self.mark_all();
+            return Some(Action::View);
+        }
         if self.view == View::Search {
             return Some(self.close_search());
+        }
+        if self.picking {
+            return None;
         }
         self.back = (self.view, self.list);
         self.view = View::Search;
@@ -653,6 +844,9 @@ impl GamesScreen {
     /// types a text as a hand would).
     #[allow(dead_code)]
     pub fn search_at(&self) -> Option<usize> {
+        if self.panels.is_open() {
+            return self.panels.key_at();
+        }
         (self.view == View::Search && !self.in_results && !self.waiting).then_some(self.key)
     }
 
@@ -679,57 +873,22 @@ impl GamesScreen {
     /// when there is something to delete.
     fn key_on(&self, key: usize) -> bool {
         match key {
-            KEY_DELETE => !self.text.is_empty(),
-            _ if self.text.len() >= SEARCH_TEXT => false,
+            games_keys::DELETE => !self.text.is_empty(),
+            _ if self.text.len() >= games_keys::TEXT => false,
             _ => self.next & (1 << key) != 0,
-        }
-    }
-
-    /// The row and the column of a key; the space and the delete key share the last row.
-    fn key_place(key: usize) -> (usize, usize) {
-        match key {
-            KEY_SPACE => (6, 1),
-            KEY_DELETE => (6, 4),
-            _ => (key / KEY_COLUMNS, key % KEY_COLUMNS),
-        }
-    }
-
-    fn key_at(row: usize, column: usize) -> usize {
-        match row {
-            6 if column < KEY_COLUMNS / 2 => KEY_SPACE,
-            6 => KEY_DELETE,
-            _ => row * KEY_COLUMNS + column,
         }
     }
 
     /// The selection goes to the nearest key that can be pressed in that direction. Right of the
     /// last one are the results.
     fn move_key(&mut self, dx: i32, dy: i32) -> Option<Action> {
-        let (row, column) = Self::key_place(self.key);
-        let mut target = None;
-        if dx != 0 {
-            let mut c = column as i32 + dx;
-            while (0..KEY_COLUMNS as i32).contains(&c) && target.is_none() {
-                let key = Self::key_at(row, c as usize);
-                target = (key != self.key && self.key_on(key)).then_some(key);
-                c += dx;
+        match games_keys::next(self.key, dx, dy, |key| self.key_on(key)) {
+            Some(key) => {
+                self.key = key;
+                self.mark_keys();
             }
-            if target.is_none() && dx > 0 && !self.hits.is_empty() {
-                return Some(self.show_results(true));
-            }
-        } else {
-            let mut r = row as i32 + dy;
-            while (0..7).contains(&r) && target.is_none() {
-                target = (0..KEY_COLUMNS)
-                    .map(|c| Self::key_at(r as usize, c))
-                    .filter(|&key| self.key_on(key))
-                    .min_by_key(|&key| (Self::key_place(key).1 as i32 - column as i32).abs());
-                r += dy;
-            }
-        }
-        if let Some(key) = target {
-            self.key = key;
-            self.mark_keys();
+            None if dx > 0 && !self.hits.is_empty() => return Some(self.show_results(true)),
+            None => {}
         }
         None
     }
@@ -737,11 +896,11 @@ impl GamesScreen {
     /// The text has a character more, or one less: the card is asked again.
     fn type_key(&mut self, key: usize) {
         match key {
-            KEY_DELETE => drop(self.text.pop()),
+            games_keys::DELETE => drop(self.text.pop()),
             _ if self.waiting || !self.key_on(key) => return,
-            _ => self.text.push(games_index::SEARCH_KEYS[key] as char),
+            _ => self.text.push(games_keys::character(key)),
         }
-        self.typed = key != KEY_DELETE;
+        self.typed = key != games_keys::DELETE;
         self.waiting = true;
         self.mark_all();
     }
@@ -756,7 +915,7 @@ impl GamesScreen {
             // GB-397: Y: the games found so far, as a list with its pictures.
             Key::Y if !repeat && !self.hits.is_empty() && !self.waiting => return Some(self.show_results(true)),
             // B takes the last character away; with none left it closes the search.
-            Key::B if !self.text.is_empty() => self.type_key(KEY_DELETE),
+            Key::B if !self.text.is_empty() => self.type_key(games_keys::DELETE),
             Key::B if !repeat => return Some(self.close_search()),
             _ => {}
         }
@@ -772,7 +931,7 @@ impl GamesScreen {
     /// The plate of the keys, under the text at the left.
     fn keys_box(&self) -> Rect {
         let area = self.area();
-        Rect::new(area.x, area.y + LINE + 3, KEYS_W, KEYS_H)
+        Rect::new(area.x, area.y + LINE + 3, games_keys::W, games_keys::H)
     }
 
     fn mark_keys(&mut self) {
@@ -782,25 +941,72 @@ impl GamesScreen {
         }
     }
 
-    /// GB-392: Y: the favorites in place of all the games, or back.
-    fn other_view(&mut self) -> Action {
-        let visible = self.view().h;
-        match self.view {
-            View::All => {
-                self.all = self.list;
-                self.view = View::Favorites;
-                self.list.reset(self.count(), Some(0), ROW, visible);
-            }
-            View::Favorites => {
-                // The list of all games is where it was left.
-                self.view = View::All;
-                self.list = self.all;
-                self.list.resize(ROW, visible);
-            }
-            View::Search => {}
-        }
-        self.forget_rows();
+    /// GB-435: Y: the lists to choose from.
+    fn open_lists(&mut self) -> Action {
+        self.panels.open_lists(self.screen, self.console.as_ref().map(|c| c.name.clone()), self.filter.clone());
+        self.mark_all();
         Action::View
+    }
+
+    fn panel_button(&mut self, key: Key, repeat: bool) -> Option<Action> {
+        // A change on its way is waited for.
+        if self.edit.is_some() {
+            return None;
+        }
+        self.note = None;
+        match self.panels.button(key, repeat) {
+            Did::Stay => {}
+            Did::Edit(edit) => self.edit = Some(edit),
+            Did::Close => {
+                let adding = self.panels.adding();
+                self.panels.close();
+                // B from the lists: all the games, where they were left; B from X: as it was.
+                if !adding && self.view == View::List {
+                    self.show_all();
+                }
+            }
+            Did::Show(filter) => {
+                self.panels.close();
+                self.show_list(filter);
+            }
+        }
+        self.mark_all();
+        Some(Action::View)
+    }
+
+    fn show_all(&mut self) {
+        self.view = View::All;
+        self.filter = Filter::All;
+        self.picked = Arc::default();
+        (self.picking, self.find) = (false, None);
+        self.list = self.all;
+        let (count, visible) = (self.count(), self.view().h);
+        if self.list.current().is_none() {
+            self.list.reset(count, Some(0), ROW, visible);
+        }
+        self.list.resize(ROW, visible);
+        self.forget_rows();
+    }
+
+    fn show_list(&mut self, filter: Filter) {
+        if filter == Filter::All {
+            return if self.view == View::List { self.show_all() } else { self.forget_rows() };
+        }
+        // The same list again opens at the game it was left at.
+        self.find = (self.view == View::List && filter == self.filter)
+            .then(|| self.list.current().and_then(|at| self.picked.get(at)).map(|&g| g as u32))
+            .flatten();
+        if self.view == View::All {
+            self.all = self.list;
+        }
+        self.view = View::List;
+        self.filter = filter;
+        self.picking = true;
+        self.gone.clear();
+        self.picked = Arc::default();
+        let visible = self.view().h;
+        self.list.reset(0, None, ROW, visible);
+        self.forget_rows();
     }
 
     /// The rows are other games now.
@@ -814,40 +1020,45 @@ impl GamesScreen {
         self.mark_all();
     }
 
-    /// GB-392: X: the selected game gets its star, or loses it.
-    fn star(&mut self) -> Option<Action> {
-        let at = self.list.current()?;
-        let game = self.row(at)?.game;
-        if game == u32::MAX {
+    /// The name of the list of the user's own whose games are shown.
+    fn own_list(&self) -> Option<&String> {
+        match (&self.filter, self.view) {
+            (Filter::List(name), View::List) => Some(name),
+            _ => None,
+        }
+    }
+
+    fn is_gone(&self, game: u32) -> bool {
+        self.gone.iter().any(|&g| g as u32 == game)
+    }
+
+    /// X: which list is the selected game to be put in? In a list of one's own it is taken out,
+    /// or put back.
+    fn add(&mut self) -> Option<Action> {
+        if self.edit.is_some() {
             return None;
         }
-        let on = match self.favorites.binary_search(&game) {
-            Ok(place) => {
-                self.favorites.remove(place);
-                false
-            }
-            Err(_) if self.favorites.len() >= games_index::FAVORITES_MAX => return None,
-            Err(place) => {
-                self.favorites.insert(place, game);
-                true
-            }
-        };
-        if self.view == View::Favorites {
-            // The game leaves the list; the one after it is selected.
-            let (scroll, visible) = (self.list.scroll(), self.view().h);
-            self.list.reset(self.count(), Some(at), ROW, visible);
-            self.list.set_scroll(scroll, ROW, visible);
-            self.forget_rows();
-        } else if self.active {
-            // The game may be on a second row, among those played last.
-            let list = self.container();
-            self.dirty.add(list);
+        let row = self.row(self.list.current()?)?;
+        let (game, title) = (row.game, row.title.clone());
+        if game > u16::MAX as u32 {
+            return None;
         }
-        Some(Action::Favorite(game, on))
+        if let Some(list) = self.own_list().cloned() {
+            self.edit = Some(Edit::Put { list, game, on: self.is_gone(game) });
+            return Some(Action::View);
+        }
+        self.panels.open_add(self.screen, self.console.as_ref().map(|c| c.name.clone()), game, title);
+        self.mark_all();
+        Some(Action::View)
     }
 
     /// GB-391: the letter of the selected game, from the table of the index ('#': before "A").
     fn letter_here(&self) -> Option<char> {
+        if self.view == View::List {
+            let game = *self.picked.get(self.list.current()?)? as u32;
+            let last = self.index_letters.iter().rposition(|&start| start <= game);
+            return Some(last.map_or('#', |i| (b'A' + i as u8) as char));
+        }
         if self.view != View::All {
             return None;
         }
@@ -881,6 +1092,17 @@ impl GamesScreen {
     fn letter(&mut self, forward: bool) {
         let recent = self.recent_rows();
         let Some(at) = self.list.current() else { return };
+        if self.view == View::List {
+            // The games of a list are in the order of the index, whose table says where a letter
+            // starts.
+            let row = |start: u32| self.picked.partition_point(|&g| (g as u32) < start);
+            let starts = || self.index_letters.iter().map(|&start| row(start)).filter(|&r| r < self.picked.len());
+            let target = if forward { starts().find(|&r| r > at) } else { Some(starts().filter(|&r| r < at).last().unwrap_or(0)) };
+            if let Some(target) = target {
+                self.select(target);
+            }
+            return;
+        }
         // The place among all games (None: among the games played last).
         let place = at.checked_sub(recent).map(|p| p as u32);
         let starts = || self.letters.iter().copied().filter(|&s| s < self.games);
@@ -919,7 +1141,7 @@ impl GamesScreen {
 
     /// The selected row has a title too wide for it, which scrolls by the clock.
     pub fn animating(&self) -> bool {
-        self.active && self.what == What::Ready && !self.starting && (self.overflow() > 0 || self.letter.is_some())
+        self.active && self.what == What::Ready && !self.starting && ((self.overflow() > 0 && !self.panels.is_open()) || self.letter.is_some() || self.note.is_some())
     }
 
     pub const TICK_MS: u64 = MARQUEE_STEP_MS as u64;
@@ -936,7 +1158,14 @@ impl GamesScreen {
                 self.mark_letter();
             }
         }
-        if self.overflow() == 0 {
+        if self.note.is_some() {
+            self.note_ms = self.note_ms.saturating_sub(elapsed_ms);
+            if self.note_ms == 0 {
+                self.note = None;
+                self.mark_all();
+            }
+        }
+        if self.overflow() == 0 || self.panels.is_open() {
             return;
         }
         self.marquee_ms = self.marquee_ms.saturating_add(elapsed_ms);
@@ -973,6 +1202,11 @@ impl GamesScreen {
         let cover = self.cover_box();
         if self.active && cover.w > 0 {
             self.dirty.add(Rect::new(cover.x, cover.y, cover.w, cover.h + 5 + 12));
+        }
+        // What X does is another thing on a game that was taken out of the list.
+        if self.active && !self.gone.is_empty() {
+            let (area, top) = (self.area(), self.area().bottom() - widgets::PILL);
+            self.dirty.add(Rect::new(area.x, top, area.w, self.screen.bottom() - top));
         }
     }
 
@@ -1052,18 +1286,20 @@ impl GamesScreen {
                 }
                 widgets::pill_hints(span, c, self.screen, &[("B", "Back")], &[]);
             }
+            What::Ready if self.panels.is_open() => self.panels.paint(span, c),
             What::Ready if self.keys_shown() => self.draw_search(span, c),
+            What::Ready if self.picking => self.draw_box(span, c, "Loading..."),
             What::Ready if self.count() == 0 => {
-                // GB-392: no favorites yet.
+                // An empty list of one's own.
                 let area = self.area();
                 let top = area.y + (area.h - PILL - 2 * LINE) / 2;
-                span.text_middle(&FONT12, area.x, area.w, top, "No favorites yet.", c.fg, area);
-                span.text_middle(&FONT12, area.x, area.w, top + LINE, "X on a game makes it one.", c.text_secondary, area);
-                let back = if self.console.is_some() { "Consoles" } else { "Back" };
-                widgets::pill_hints(span, c, self.screen, &[], &[("Y", "All"), ("B", back)]);
+                span.text_middle(&FONT12, area.x, area.w, top, if self.filter == Filter::List(FAVORITES.to_string()) { "No favorites yet." } else { "No games in this list." }, c.fg, area);
+                span.text_middle(&FONT12, area.x, area.w, top + LINE, "Press X on a game to add it.", c.text_secondary, area);
+                widgets::pill_hints(span, c, self.screen, &[], &[("B", "Lists")]);
             }
             What::Ready => self.draw_ready(span, c),
         }
+        self.draw_note(span, c);
     }
 
     /// A plate with one line of text in the middle of the screen.
@@ -1076,6 +1312,17 @@ impl GamesScreen {
             span.pill(rect, 8, c.surface);
             span.text_middle(&FONT12, rect.x, rect.w, rect.y + 6, text, c.fg_surface, rect);
         }
+    }
+
+    /// GB-435: what was done to a list, over the buttons' hints.
+    fn draw_note<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>) {
+        let Some(note) = &self.note else { return };
+        let area = self.area();
+        let w = (FONT12B.text_width(note) + 24).min(area.w);
+        let plate = Rect::new(area.x + (area.w - w) / 2, area.bottom() - PILL - 24, w, 18);
+        span.pill(plate.inset(-2), 11, c.bg);
+        span.pill(plate, 9, c.fg);
+        span.text_fit(&FONT12B, plate.x + 12, w - 20, plate.y + 1, note, c.bg, plate);
     }
 
     fn draw_ready<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
@@ -1112,6 +1359,9 @@ impl GamesScreen {
                 } else {
                     span.text_fit(font, x, width, top, &row.title, fg, view);
                 }
+                if self.is_gone(row.game) {
+                    span.fill(Rect::new(view.x + 8, top + ROW / 2, width, 1), fg);
+                }
                 let tag_top = top + (ROW - FONT10.line_height) / 2;
                 if self.console.is_none() {
                     span.text_right(&FONT10, view.right() - TAG - 8, TAG, tag_top, self.tag(row.core), if selected { fg } else { c.text_dim }, view);
@@ -1128,12 +1378,16 @@ impl GamesScreen {
             }
         }
         self.draw_cover(span, c);
-        let back = if self.console.is_some() { "Consoles" } else { "Back" };
+        let game = self.list.current().and_then(|at| self.row(at)).map_or(u32::MAX, |r| r.game);
+        let x = if self.own_list().is_none() { "Add" } else if self.is_gone(game) { "Put back" } else { "Remove" };
         // GB-392: with X and Y, the list of all games has no room to say what B does.
         match self.view {
-            View::All => widgets::pill_hints(span, c, self.screen, &[], &[("L R", "A-Z"), ("Y", "Favs"), ("X", "Fav"), ("A", "Play")]),
-            View::Favorites => widgets::pill_hints(span, c, self.screen, &[], &[("Y", "All"), ("X", "Remove"), ("B", back), ("A", "Play")]),
-            View::Search => widgets::pill_hints(span, c, self.screen, &[], &[("B", "Letters"), ("X", "Fav"), ("A", "Play")]),
+            View::All => widgets::pill_hints(span, c, self.screen, &[], &[("L R", "A-Z"), ("Y", "Lists"), ("X", "Add"), ("A", "Play")]),
+            View::List => widgets::pill_hints(span, c, self.screen, &[], &[("B", "Lists"), ("X", x), ("A", "Play")]),
+            View::Search if self.back.0 == View::All => {
+                widgets::pill_hints(span, c, self.screen, &[], &[("B", "Letters"), ("Y", "Save"), ("X", "Add"), ("A", "Play")]);
+            }
+            View::Search => widgets::pill_hints(span, c, self.screen, &[], &[("B", "Letters"), ("X", "Add"), ("A", "Play")]),
         }
         if self.starting {
             self.draw_box(span, c, "Loading...");
@@ -1142,44 +1396,10 @@ impl GamesScreen {
 
     /// GB-395: the search: the text, the keys that lead to a game, and the games found so far.
     fn draw_search<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
-        let field = self.field_box();
-        if field.has_line(span.y) {
-            span.pill(field, LINE / 2, c.surface);
-            let top = field.y + (LINE - FONT12B.line_height) / 2;
-            let end = span.text(&FONT12B, field.x + 8, top, &self.text, c.fg_surface, field);
-            span.fill(Rect::new(end + 1, field.y + 3, 2, LINE - 6), c.highlight);
-            let mut count = StackStr::<16>::new();
-            let _ = write!(count, "{} game{}", self.hit_count, if self.hit_count == 1 { "" } else { "s" });
-            let top = field.y + (LINE - FONT10.line_height) / 2;
-            span.text_right(&FONT10, field.x, field.w - 8, top, count.as_str(), c.text_secondary, field);
-        }
-        let keys = self.keys_box();
-        if keys.has_line(span.y) {
-            span.pill(keys, 8, c.surface);
-            for key in 0..=KEY_DELETE {
-                let (row, column) = Self::key_place(key);
-                let cell = match key {
-                    KEY_SPACE => Rect::new(keys.x + 4, keys.y + 2 + 6 * KEY_H, 3 * KEY_W, KEY_H),
-                    KEY_DELETE => Rect::new(keys.x + 4 + 3 * KEY_W, keys.y + 2 + 6 * KEY_H, 3 * KEY_W, KEY_H),
-                    _ => Rect::new(keys.x + 4 + column as i32 * KEY_W, keys.y + 2 + row as i32 * KEY_H, KEY_W, KEY_H),
-                };
-                if !cell.has_line(span.y) {
-                    continue;
-                }
-                let (on, selected) = (self.key_on(key), key == self.key && !self.in_results);
-                if selected {
-                    span.pill(cell, 4, c.highlight);
-                }
-                let fg = if selected { c.fg_highlight } else if on { c.fg_surface } else { c.text_dim };
-                let mut label = [0u8; 4];
-                let (font, text) = match key {
-                    KEY_SPACE => (&FONT10, "space"),
-                    KEY_DELETE => (&FONT10, "del"),
-                    _ => (if on { &FONT12B } else { &FONT12 }, (games_index::SEARCH_KEYS[key] as char).encode_utf8(&mut label) as &str),
-                };
-                span.text_middle(font, cell.x, cell.w, cell.y + (KEY_H - font.line_height) / 2, text, fg, cell);
-            }
-        }
+        let mut count = StackStr::<16>::new();
+        let _ = write!(count, "{} game{}", self.hit_count, if self.hit_count == 1 { "" } else { "s" });
+        games_keys::paint_field(span, c, self.field_box(), &self.text, count.as_str());
+        games_keys::paint(span, c, self.keys_box(), (!self.in_results).then_some(self.key), |key| self.key_on(key));
         let view = self.view();
         if view.has_line(span.y) {
             if self.hits.is_empty() && !self.waiting {
@@ -1270,19 +1490,48 @@ impl GamesScreen {
 }
 
 /// What was read of the card for the screen.
-#[derive(Default, PartialEq, Eq, Debug)]
+#[derive(Default, Debug)]
 pub struct Loaded {
     /// The place in the list, the place in the index and the game.
-    pub rows: Vec<(usize, u32, Game)>,
+    pub rows: Vec<(usize, Ask, u32, Game)>,
     /// A picture and its pixels (none: it could not be read).
     pub cover: Option<(u32, Vec<u16>)>,
     /// GB-395: the text that was looked for and what has it.
     pub found: Option<(String, Found)>,
+    /// GB-435: the answers to the wishes of the same names.
+    pub edited: Option<(Edit, Result<(), games_lists::Error>)>,
+    pub overview: Option<Overview>,
+    pub holds: Option<(u32, Vec<String>)>,
+    pub picked: Option<(Filter, Vec<u16>)>,
+    pub preview: Option<(Filter, Vec<Vec<u16>>)>,
+    /// The favorites, after a change.
+    pub favorites: Option<Vec<u16>>,
+    /// Something of it could not be read.
+    pub failed: bool,
 }
 
 /// GB-368: read what the screen is missing. On the console this is the worker's part: the card
 /// may take its time, and the buttons must not wait for it.
-pub fn read<R: Read + Seek, T: Read + Seek>(wanted: &Wanted, index: &mut Index<R>, list: Option<&ConsoleList>, thumbs: Option<&mut Thumbs<T>>) -> Loaded {
+pub fn read<R: Read + Seek, T: Read + Seek>(wanted: &Wanted, root: &Path, index: &mut Index<R>, list: Option<&ConsoleList>, mut thumbs: Option<&mut Thumbs<T>>) -> Loaded {
+    if let Some(edit) = &wanted.edit {
+        let result = change(edit, root, index);
+        // The stars on the rows are those of the list Favorites, whatever was changed.
+        let favorites = favorites(root, index).ok();
+        return Loaded { edited: Some((edit.clone(), result)), favorites, ..Loaded::default() };
+    }
+    if wanted.overview || wanted.holds.is_some() || wanted.pick.is_some() || wanted.preview.is_some() {
+        return read_lists(wanted, root, index, list, thumbs.as_deref_mut()).unwrap_or_else(|e| {
+            log::warn!("games: the lists were not read: {e}");
+            // An answer all the same, or the screen would ask for ever. Without the lists, or those
+            // a game is in, the panel is closed.
+            Loaded {
+                picked: wanted.pick.clone().map(|list| (list, Vec::new())),
+                preview: wanted.preview.clone().map(|list| (list, Vec::new())),
+                failed: true,
+                ..Loaded::default()
+            }
+        });
+    }
     let rows = wanted
         .rows
         .iter()
@@ -1293,8 +1542,8 @@ pub fn read<R: Read + Seek, T: Read + Seek>(wanted: &Wanted, index: &mut Index<R
                 (Ask::Listed(_), None) => Ok(u32::MAX),
             };
             match number.and_then(|n| Ok((n, index.game(n)?))) {
-                Ok((n, game)) => (at, n, game),
-                Err(_) => (at, u32::MAX, Game::unreadable()),
+                Ok((n, game)) => (at, ask, n, game),
+                Err(_) => (at, ask, u32::MAX, Game::unreadable()),
             }
         })
         .collect();
@@ -1306,11 +1555,78 @@ pub fn read<R: Read + Seek, T: Read + Seek>(wanted: &Wanted, index: &mut Index<R
         (thumb, pixels)
     });
     // GB-395: among the games of the console that is listed, or among all.
-    let found = wanted.search.as_ref().map(|text| {
-        let cores = list.and_then(|l| index.core_id(l.core).and_then(|id| index.cores_of(&id)).ok());
-        (text.clone(), index.search(text, cores.as_deref(), games_index::MAX_GAMES as usize).unwrap_or_default())
+    let found = wanted.search.as_ref().map(|(text, among)| {
+        let cores = cores(index, list).ok().flatten();
+        let among = among.as_ref().map(|games| games.as_slice());
+        (text.clone(), index.search(text, cores.as_deref(), among, games_index::SEARCH_MAX).unwrap_or_default())
     });
-    Loaded { rows, cover, found }
+    Loaded { rows, cover, found, ..Loaded::default() }
+}
+
+/// The entries of the table of cores whose games are listed (None: all).
+fn cores<R: Read + Seek>(index: &mut Index<R>, list: Option<&ConsoleList>) -> io::Result<Option<Vec<u8>>> {
+    let Some(list) = list else { return Ok(None) };
+    let id = index.core_id(list.core)?;
+    index.cores_of(&id).map(Some)
+}
+
+/// GB-392: the games that have a star.
+pub fn favorites<R: Read + Seek>(root: &Path, index: &mut Index<R>) -> io::Result<Vec<u16>> {
+    games_lists::select(index, root, &Filter::List(FAVORITES.to_string()), None)
+}
+
+fn read_lists<R: Read + Seek, T: Read + Seek>(
+    wanted: &Wanted, root: &Path, index: &mut Index<R>, list: Option<&ConsoleList>, thumbs: Option<&mut Thumbs<T>>,
+) -> io::Result<Loaded> {
+    let mut loaded = Loaded::default();
+    let cores = cores(index, list)?;
+    if wanted.overview {
+        loaded.overview = Some(games_lists::overview(index, root, cores.as_deref())?);
+    }
+    if let Some(game) = wanted.holds {
+        let record = index.game(game)?;
+        let path = index.path(&record)?;
+        let lists = games_lists::contains(index, root, &path).map_err(|e| io::Error::other(e.message()))?;
+        loaded.holds = Some((game, lists.into_iter().filter(|l| l.on).map(|l| l.name).collect()));
+    }
+    if let Some(filter) = &wanted.pick {
+        loaded.picked = Some((filter.clone(), games_lists::select(index, root, filter, cores.as_deref())?));
+    }
+    if let (Some(filter), Some(thumbs)) = (&wanted.preview, thumbs) {
+        let games = games_lists::select(index, root, filter, cores.as_deref())?;
+        // One picture at a time is in memory at its full size.
+        let (mut pictures, mut full) = (Vec::with_capacity(PREVIEWS), Vec::new());
+        for thumb in games_lists::covers(index, &games)? {
+            thumbs.read(thumb, &mut full)?;
+            let (w, h) = (thumbs.w, thumbs.h);
+            let at = |i: usize, side: usize| (i * 2 + 1) * side / (2 * PREVIEW);
+            pictures.push((0..PREVIEW * PREVIEW).map(|i| full[at(i / PREVIEW, h) * w + at(i % PREVIEW, w)]).collect());
+        }
+        loaded.preview = Some((filter.clone(), pictures));
+    }
+    Ok(loaded)
+}
+
+/// Write a change of the lists.
+fn change<R: Read + Seek>(edit: &Edit, root: &Path, index: &mut Index<R>) -> Result<(), games_lists::Error> {
+    let mut put = |list: &str, game: u32, on: bool| {
+        let record = index.game(game)?;
+        let path = index.path(&record)?;
+        games_lists::toggle(index, root, list, &path, on)
+    };
+    match edit {
+        Edit::Put { list, game, on } => put(list, *game, *on),
+        Edit::Create { name, game } => {
+            games_lists::create(root, name)?;
+            match game {
+                Some(game) => put(name, *game, true),
+                None => Ok(()),
+            }
+        }
+        Edit::Search { name, text } => games_lists::create_search(root, name, text),
+        Edit::Rename { from, to } => games_lists::rename(root, from, to),
+        Edit::Delete { name } => games_lists::delete(root, name),
+    }
 }
 
 /// GB-390: what to tell the screen of an index that was opened, for all games or for those of
@@ -1319,7 +1635,7 @@ pub fn read<R: Read + Seek, T: Read + Seek>(wanted: &Wanted, index: &mut Index<R
 pub fn open<R: Read + Seek>(
     index: &mut Index<R>,
     recent: &[u32],
-    favorites: &[u32],
+    favorites: Vec<u16>,
     console: Option<&str>,
     thumb: (usize, usize),
 ) -> std::io::Result<Option<(Opened, Option<ConsoleList>)>> {
@@ -1328,12 +1644,11 @@ pub fn open<R: Read + Seek>(
         letters: *index.letters(),
         tags: index.tags().to_vec(),
         recent: recent.iter().copied().filter(|&g| g < index.count()).collect(),
-        favorites: favorites.iter().copied().filter(|&g| g < index.count()).collect(),
+        favorites,
+        index_letters: *index.letters(),
         thumb,
         listed: false,
     };
-    opened.favorites.sort_unstable();
-    opened.favorites.dedup();
     let Some(id) = console else { return Ok(Some((opened, None))) };
     let cores = index.cores_of(id)?;
     let Some(&core) = cores.first() else { return Ok(None) };
@@ -1349,30 +1664,23 @@ pub fn open<R: Read + Seek>(
         }
     }
     opened.recent = own;
-    let mut own = Vec::new();
-    for &game in &opened.favorites {
-        if cores.contains(&index.game(game)?.core) {
-            own.push(game);
-        }
-    }
-    opened.favorites = own;
     Ok(Some((opened, Some(list))))
 }
 
 /// Read what the screen is missing and give it to the screen, at once: the rows that came into
 /// view, then the picture of the selected game, which its row names.
-pub fn fill<R: Read + Seek, T: Read + Seek>(screen: &mut GamesScreen, index: &mut Index<R>, list: Option<&ConsoleList>, mut thumbs: Option<&mut Thumbs<T>>) {
-    for _ in 0..3 {
+pub fn fill<R: Read + Seek, T: Read + Seek>(screen: &mut GamesScreen, root: &Path, index: &mut Index<R>, list: Option<&ConsoleList>, mut thumbs: Option<&mut Thumbs<T>>) {
+    for _ in 0..6 {
         let wanted = screen.wanted();
         if wanted == Wanted::default() {
             break;
         }
-        screen.put(read(&wanted, index, list, thumbs.as_deref_mut()));
+        screen.put(read(&wanted, root, index, list, thumbs.as_deref_mut()));
     }
 }
 
 thread_local! {
-    static SCREEN: RefCell<GamesScreen> = const { RefCell::new(GamesScreen::new()) };
+    static SCREEN: RefCell<GamesScreen> = RefCell::new(GamesScreen::new());
 }
 
 /// The Games screen of the UI thread.
@@ -1388,19 +1696,48 @@ mod tests {
     const SCREEN: Rect = Rect::new(0, 0, 240, 160);
     const COLORS: Colors<u8> = Colors {
         bg: 1, surface: 2, surface_alt: 3, highlight: 4, border: 5, border_dim: 6, text: 7,
-        text_dim: 8, text_secondary: 9, icon: 10, fg: 11, fg_highlight: 12, fg_surface: 13,
+        text_dim: 8, text_secondary: 9, icon: 10, fg: 11, fg_highlight: 12, fg_surface: 13, fg_accent: 27,
         logo_face: 14, logo_shadow: 15, fg_rgba: [16, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
         border_rgb: [23, 0, 0], surface_rgb: [24, 0, 0], track_rgb: [25, 0, 0], level_rgb: [26, 0, 0],
     };
 
+    /// The card of a test: a folder of its own, removed with the thread of the test.
+    struct Card(std::path::PathBuf);
+    impl Drop for Card {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    thread_local! {
+        static CARD: Card = {
+            static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!("games_screen_{}_{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("games/lists")).unwrap();
+            std::fs::write(root.join("games").join(games_index::INDEX), index_bytes()).unwrap();
+            Card(root)
+        };
+    }
+    fn root() -> std::path::PathBuf {
+        CARD.with(|card| card.0.clone())
+    }
+    fn list_text(name: &str) -> String {
+        std::fs::read_to_string(root().join(format!("games/lists/{name}.txt"))).unwrap_or_default()
+    }
+
     /// 40 games: "A0 game" .. "T1 game", two per letter, every other one with a picture.
-    fn index() -> Index<Cursor<Vec<u8>>> {
+    fn index_bytes() -> Vec<u8> {
         let titles: Vec<String> = (0..40).map(|i| format!("{}{} game", (b'A' + i / 2) as char, i % 2)).collect();
         let paths: Vec<String> = (0..40).map(|i| format!("roms/g{i}.gba")).collect();
         let games: Vec<(&str, u8, &str, u32)> = (0..40)
             .map(|i| (titles[i].as_str(), (i % 2) as u8, paths[i].as_str(), if i % 2 == 0 { (i / 2) as u32 } else { NO_THUMB }))
             .collect();
-        Index::open(Cursor::new(games_index::build(&[("Game-Bub.GBA", "GBA"), ("Retro-Bub.MD", "MD")], &games))).unwrap()
+        games_index::build(&[("Game-Bub.GBA", "GBA"), ("Retro-Bub.MD", "MD")], &games)
+    }
+
+    fn index() -> Index<Cursor<Vec<u8>>> {
+        Index::open(Cursor::new(index_bytes())).unwrap()
     }
 
     fn thumbs() -> Thumbs<Cursor<Vec<u8>>> {
@@ -1412,16 +1749,16 @@ mod tests {
         let (mut index, mut thumbs) = (index(), thumbs());
         let mut s = GamesScreen::new();
         assert!(s.set_active(true, SCREEN));
-        let (opened, _) = open(&mut index, &recent, &[], None, (thumbs.w, thumbs.h)).unwrap().unwrap();
+        let (opened, _) = open(&mut index, &recent, Vec::new(), None, (thumbs.w, thumbs.h)).unwrap().unwrap();
         s.set_index(opened);
-        fill(&mut s, &mut index, None, Some(&mut thumbs));
+        fill(&mut s, &root(), &mut index, None, Some(&mut thumbs));
         s.take_dirty();
         (s, index, thumbs)
     }
 
     fn press(s: &mut GamesScreen, index: &mut Index<Cursor<Vec<u8>>>, thumbs: &mut Thumbs<Cursor<Vec<u8>>>, key: Key) -> Option<Action> {
         let action = s.button(key, true, false);
-        fill(s, index, None, Some(thumbs));
+        fill(s, &root(), index, None, Some(thumbs));
         action
     }
 
@@ -1438,16 +1775,16 @@ mod tests {
         }
         assert_eq!(s.search_key(), Some(Action::View));
         // The card is asked for the text before any row.
-        assert_eq!(s.wanted(), Wanted { search: Some(String::new()), ..Wanted::default() });
+        assert_eq!(s.wanted(), Wanted { search: Some((String::new(), None)), ..Wanted::default() });
         assert_eq!(s.search_at(), None);
-        fill(&mut s, &mut index, None, Some(&mut thumbs));
+        fill(&mut s, &root(), &mut index, None, Some(&mut thumbs));
         assert_eq!((s.title().as_str(), s.hit_count, s.count(), s.search_at()), ("Search", 40, 40, Some(0)));
         // Six rows of results, right of the keys; no picture.
         assert_eq!((s.view(), s.rows.len(), s.cover_box().w), (Rect::new(94, 39, 142, 96), 6, 0));
         // "A0 game" .. "T1 game": A-T, 0 and 1, and the letters of "game"; no U, no 2, no space
         // at the start.
         assert!(s.key_on(key(b'T')) && s.key_on(key(b'M')) && s.key_on(key(b'1')));
-        assert!(!s.key_on(key(b'U')) && !s.key_on(key(b'2')) && !s.key_on(KEY_SPACE) && !s.key_on(KEY_DELETE));
+        assert!(!s.key_on(key(b'U')) && !s.key_on(key(b'2')) && !s.key_on(games_keys::SPACE) && !s.key_on(games_keys::DELETE));
         // Down from A: G (the same column); right: H.
         press(&mut s, &mut index, &mut thumbs, Key::Down);
         press(&mut s, &mut index, &mut thumbs, Key::Right);
@@ -1458,18 +1795,18 @@ mod tests {
         press(&mut s, &mut index, &mut thumbs, Key::Right);
         assert_eq!(s.key, key(b'K'));
         assert_eq!(s.button(Key::A, true, false), None);
-        assert_eq!(s.wanted(), Wanted { search: Some("K".to_string()), ..Wanted::default() });
+        assert_eq!(s.wanted(), Wanted { search: Some(("K".to_string(), None)), ..Wanted::default() });
         // Until the card has answered, no other letter is taken.
         s.button(Key::A, true, false);
         assert_eq!(s.text, "K");
-        fill(&mut s, &mut index, None, Some(&mut thumbs));
+        fill(&mut s, &root(), &mut index, None, Some(&mut thumbs));
         assert_eq!((s.hits.as_slice(), s.hit_count, s.next), (&[20u32, 21][..], 2, 1 << key(b'0') | 1 << key(b'1')));
         // K leads nowhere now: the first key that does is selected.
         assert_eq!((s.key, s.in_results), (key(b'0'), false));
         press(&mut s, &mut index, &mut thumbs, Key::Up);
         assert_eq!(s.key, key(b'0'));
         press(&mut s, &mut index, &mut thumbs, Key::Down);
-        assert_eq!(s.key, KEY_DELETE);
+        assert_eq!(s.key, games_keys::DELETE);
         // Up from the delete key: the nearest key of the row above that can be pressed.
         press(&mut s, &mut index, &mut thumbs, Key::Up);
         assert_eq!((s.key, s.in_results), (key(b'1'), false));
@@ -1479,13 +1816,16 @@ mod tests {
         assert!(s.in_results);
         assert_eq!((s.title().as_str(), s.view().h, s.cover_box().w), ("K: 2 games", 112, 68));
         assert_eq!(s.cover, Some(10));
-        // Y and the letters of L and R are for the list of all games.
-        assert_eq!(press(&mut s, &mut index, &mut thumbs, Key::Y), None);
+        // The letters of L and R are for the lists.
         press(&mut s, &mut index, &mut thumbs, Key::R);
         assert_eq!(title(&s), "K0 game");
         press(&mut s, &mut index, &mut thumbs, Key::Down);
         assert_eq!(title(&s), "K1 game");
-        assert_eq!(press(&mut s, &mut index, &mut thumbs, Key::X), Some(Action::Favorite(21, true)));
+        // X asks for the list; the search is there again after it.
+        for key in [Key::X, Key::A, Key::B] {
+            assert_eq!(press(&mut s, &mut index, &mut thumbs, key), Some(Action::View));
+        }
+        assert_eq!((title(&s), list_text("Favorites").as_str()), ("K1 game", "roms/g21.gba\n"));
         assert_eq!(press(&mut s, &mut index, &mut thumbs, Key::A), Some(Action::Run(21)));
         s.set_starting(false);
         // B: the keys again; B: the letter goes; B: the search closes, and the list is where it was.
@@ -1495,12 +1835,12 @@ mod tests {
         assert_eq!(press(&mut s, &mut index, &mut thumbs, Key::Y), Some(Action::View));
         // Select from the list of the games found: all the games, where they were left.
         assert_eq!(s.search_key(), Some(Action::View));
-        fill(&mut s, &mut index, None, Some(&mut thumbs));
+        fill(&mut s, &root(), &mut index, None, Some(&mut thumbs));
         assert_eq!((s.title().as_str(), title(&s)), ("Games", "E1 game"));
         s.search_key();
-        fill(&mut s, &mut index, None, Some(&mut thumbs));
+        fill(&mut s, &root(), &mut index, None, Some(&mut thumbs));
         s.type_key(key(b'K'));
-        fill(&mut s, &mut index, None, Some(&mut thumbs));
+        fill(&mut s, &root(), &mut index, None, Some(&mut thumbs));
         assert_eq!(press(&mut s, &mut index, &mut thumbs, Key::B), None);
         assert_eq!((s.text.as_str(), s.hit_count), ("", 40));
         assert_eq!(press(&mut s, &mut index, &mut thumbs, Key::B), Some(Action::View));
@@ -1509,18 +1849,18 @@ mod tests {
         // GB-399: after the last character there is to type, the games are listed at once; Left
         // goes back to the keys as B does, and deleting does not list them again.
         s.search_key();
-        fill(&mut s, &mut index, None, Some(&mut thumbs));
+        fill(&mut s, &root(), &mut index, None, Some(&mut thumbs));
         for c in [b'K', b'1', b' ', b'G', b'A', b'M'] {
             assert!(!s.in_results);
             s.type_key(key(c));
-            fill(&mut s, &mut index, None, Some(&mut thumbs));
+            fill(&mut s, &root(), &mut index, None, Some(&mut thumbs));
         }
         assert!(!s.in_results);
         s.type_key(key(b'E'));
-        fill(&mut s, &mut index, None, Some(&mut thumbs));
+        fill(&mut s, &root(), &mut index, None, Some(&mut thumbs));
         assert_eq!((s.in_results, s.title().as_str(), title(&s), s.cover_box().w), (true, "K1 GAME: 1 game", "K1 game", 68));
         assert_eq!(press(&mut s, &mut index, &mut thumbs, Key::Left), Some(Action::View));
-        assert_eq!((s.in_results, s.key), (false, KEY_DELETE));
+        assert_eq!((s.in_results, s.key), (false, games_keys::DELETE));
         press(&mut s, &mut index, &mut thumbs, Key::B);
         assert_eq!((s.in_results, s.text.as_str()), (false, "K1 GAM"));
         assert_eq!(s.search_key(), Some(Action::View));
@@ -1536,66 +1876,259 @@ mod tests {
         let mut s = GamesScreen::new();
         s.set_console(Some(Console { id: "Retro-Bub.MD".into(), name: "Mega Drive".into() }));
         assert!(s.set_active(true, SCREEN));
-        let (opened, list) = open(&mut index, &[], &[], Some("Retro-Bub.MD"), (thumbs.w, thumbs.h)).unwrap().unwrap();
+        let (opened, list) = open(&mut index, &[], Vec::new(), Some("Retro-Bub.MD"), (thumbs.w, thumbs.h)).unwrap().unwrap();
         s.set_index(opened);
-        fill(&mut s, &mut index, list.as_ref(), Some(&mut thumbs));
+        fill(&mut s, &root(), &mut index, list.as_ref(), Some(&mut thumbs));
         s.search_key();
-        fill(&mut s, &mut index, list.as_ref(), Some(&mut thumbs));
+        fill(&mut s, &root(), &mut index, list.as_ref(), Some(&mut thumbs));
         // The odd games are the Mega Drive's: "A1 game" .. "T1 game", so no 0 to type.
         assert_eq!((s.title().as_str(), s.hit_count), ("Mega Drive - Search", 20));
         assert!(s.key_on(27) && !s.key_on(26));
     }
 
-    #[test]
-    fn x_marks_a_favorite_and_y_lists_the_favorites() {
-        let (mut s, mut index, mut thumbs) = shown(vec![]);
-        assert_eq!(s.title(), "Games");
-        for _ in 0..3 {
-            press(&mut s, &mut index, &mut thumbs, Key::Down);
+    /// The buttons one after the other: arrows, A, B, X, Y, L, R, S (Select).
+    fn keys(s: &mut GamesScreen, index: &mut Index<Cursor<Vec<u8>>>, list: Option<&ConsoleList>, thumbs: &mut Thumbs<Cursor<Vec<u8>>>, keys: &str) {
+        for key in keys.chars() {
+            let key = match key {
+                '^' => Key::Up,
+                'v' => Key::Down,
+                '<' => Key::Left,
+                '>' => Key::Right,
+                'A' => Key::A,
+                'B' => Key::B,
+                'X' => Key::X,
+                'Y' => Key::Y,
+                'L' => Key::L,
+                'R' => Key::R,
+                _ => {
+                    s.search_key();
+                    fill(s, &root(), index, list, Some(thumbs));
+                    continue;
+                }
+            };
+            s.button(key, true, false);
+            fill(s, &root(), index, list, Some(thumbs));
         }
-        assert_eq!(press(&mut s, &mut index, &mut thumbs, Key::X), Some(Action::Favorite(3, true)));
-        press(&mut s, &mut index, &mut thumbs, Key::Right);
-        assert_eq!(press(&mut s, &mut index, &mut thumbs, Key::X), Some(Action::Favorite(10, true)));
-        // Held, X does nothing more.
-        assert_eq!(s.button(Key::X, true, true), None);
+    }
+
+    #[test]
+    fn x_asks_for_the_list_and_y_shows_the_lists() {
+        let (mut s, mut index, mut thumbs) = shown(vec![]);
+        // X, with Favorites selected: A puts the game in it, and the panel stays for other lists.
+        keys(&mut s, &mut index, None, &mut thumbs, "vvvX");
+        assert_eq!(s.title(), "Add to");
+        keys(&mut s, &mut index, None, &mut thumbs, "A");
+        assert_eq!((s.title().as_str(), list_text("Favorites").as_str()), ("Add to", "roms/g3.gba\n"));
+        keys(&mut s, &mut index, None, &mut thumbs, "B>XAB");
         assert!(s.is_favorite(3) && s.is_favorite(10) && !s.is_favorite(4));
+        assert_eq!((s.title().as_str(), title(&s)), ("Games", "F0 game"));
         // The star takes its room from the title.
         assert_eq!(s.title_width(4) - s.title_width(3), STAR_ROOM);
-        assert_eq!(press(&mut s, &mut index, &mut thumbs, Key::Y), Some(Action::View));
-        assert_eq!((s.title().as_str(), s.count(), title(&s)), ("Games - Favorites (2)", 2, "B1 game"));
-        // L and R have no letters to go to here.
-        press(&mut s, &mut index, &mut thumbs, Key::R);
+        // Y, A: the favorites.
+        keys(&mut s, &mut index, None, &mut thumbs, "Y");
+        assert_eq!(s.title(), "Lists");
+        keys(&mut s, &mut index, None, &mut thumbs, "A");
+        assert_eq!((s.title().as_str(), s.count(), title(&s)), ("Favorites (2)", 2, "B1 game"));
+        // L and R go by the letters of the games there are.
+        keys(&mut s, &mut index, None, &mut thumbs, "R");
+        assert_eq!(title(&s), "F0 game");
+        keys(&mut s, &mut index, None, &mut thumbs, "L");
         assert_eq!(title(&s), "B1 game");
-        // X: the game leaves the list and the next one is selected.
-        assert_eq!(press(&mut s, &mut index, &mut thumbs, Key::X), Some(Action::Favorite(3, false)));
-        assert_eq!((s.title().as_str(), title(&s)), ("Games - Favorites (1)", "F0 game"));
-        assert_eq!(press(&mut s, &mut index, &mut thumbs, Key::A), Some(Action::Run(10)));
-        s.set_starting(false);
-        assert_eq!(press(&mut s, &mut index, &mut thumbs, Key::X), Some(Action::Favorite(10, false)));
-        // None left: only Y and B do anything.
-        assert_eq!((s.count(), press(&mut s, &mut index, &mut thumbs, Key::A)), (0, None));
-        assert_eq!(press(&mut s, &mut index, &mut thumbs, Key::Y), Some(Action::View));
-        // All the games, where the list was left.
+        // X takes the game out; it stays where it is, to be put back.
+        keys(&mut s, &mut index, None, &mut thumbs, "X");
+        assert_eq!((title(&s), s.is_gone(3), s.is_favorite(3), list_text("Favorites").as_str()), ("B1 game", true, false, "roms/g10.gba\n"));
+        keys(&mut s, &mut index, None, &mut thumbs, "X");
+        assert_eq!((s.is_gone(3), s.is_favorite(3), list_text("Favorites").as_str()), (false, true, "roms/g10.gba\nroms/g3.gba\n"));
+        // B: the lists; B: all the games, where they were left.
+        keys(&mut s, &mut index, None, &mut thumbs, "B");
+        assert_eq!(s.title(), "Lists");
+        keys(&mut s, &mut index, None, &mut thumbs, "B");
         assert_eq!((s.title().as_str(), title(&s)), ("Games", "F0 game"));
     }
 
     #[test]
-    fn the_favorites_of_the_card_are_those_of_the_console() {
+    fn a_new_list_is_named_filled_renamed_and_deleted() {
+        let (mut s, mut index, mut thumbs) = shown(vec![]);
+        // X, New list (after Favorites), the first name offered.
+        keys(&mut s, &mut index, None, &mut thumbs, "X>A");
+        assert_eq!(s.title(), "New list");
+        keys(&mut s, &mut index, None, &mut thumbs, "A");
+        assert_eq!((s.title().as_str(), s.note.as_deref(), list_text("Kids").as_str()), ("Games", Some("Added to Kids"), "roms/g0.gba\n"));
+        // The note leaves by itself.
+        s.tick(NOTE_MS);
+        assert_eq!(s.note, None);
+        // It is there for the next game, and opened from Y.
+        keys(&mut s, &mut index, None, &mut thumbs, "vX>A");
+        assert_eq!(list_text("Kids"), "roms/g0.gba\nroms/g1.gba\n");
+        keys(&mut s, &mut index, None, &mut thumbs, "BY>A");
+        assert_eq!((s.title().as_str(), s.count()), ("Kids (2)", 2));
+        // Renamed to the first letter typed: the list behind has the new name.
+        keys(&mut s, &mut index, None, &mut thumbs, "BXA");
+        assert_eq!((s.title().as_str(), s.panels.typed()), ("Rename", "KIDS"));
+        keys(&mut s, &mut index, None, &mut thumbs, "BY");
+        assert_eq!((s.title().as_str(), s.filter.clone(), list_text("Kid").as_str()), ("Lists", Filter::List("Kid".into()), "roms/g0.gba\nroms/g1.gba\n"));
+        // Deleted, after a question: all the games are behind the lists.
+        keys(&mut s, &mut index, None, &mut thumbs, "XvAB");
+        assert_eq!(s.title(), "Kid");
+        keys(&mut s, &mut index, None, &mut thumbs, "AA");
+        assert_eq!((s.title().as_str(), s.filter.clone(), s.view), ("Lists", Filter::All, View::All));
+        assert!(!root().join("games/lists/Kid.txt").exists());
+    }
+
+    /// Any buttons in any order: every line of the screen can be drawn after each, the screen is
+    /// never left waiting for an answer that will not come, and nothing big is asked of the heap.
+    /// The worker answers what was asked some buttons ago: what is shown is of the list that is open.
+    #[test]
+    fn buttons_while_the_card_is_read() {
+        let (mut s, mut index, mut thumbs) = shown(vec![3]);
+        let mut seed = 0x1234_5677u32;
+        let (mut late, mut stale) = (None, 0);
+        for step in 0..12000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let key = [Key::Up, Key::Down, Key::Left, Key::Right, Key::A, Key::A, Key::A, Key::X, Key::Y, Key::B, Key::B, Key::L, Key::R].get((seed >> 8) as usize % 15);
+            match key {
+                Some(&key) => drop(s.button(key, true, false)),
+                None => drop(s.search_key()),
+            }
+            s.set_starting(false);
+            if late.is_none() {
+                let wanted = s.wanted();
+                if wanted != Wanted::default() {
+                    late = Some(((seed >> 20) % 4, read(&wanted, &root(), &mut index, None, Some(&mut thumbs))));
+                }
+            }
+            late = match late {
+                Some((0, loaded)) => {
+                    let asked = loaded.rows.len();
+                    let before = s.rows.len();
+                    s.put(loaded);
+                    stale += usize::from(asked > 0 && s.rows.len() == before);
+                    None
+                }
+                Some((n, loaded)) => Some((n - 1, loaded)),
+                None => None,
+            };
+            for row in &s.rows {
+                assert_eq!(s.game_at(row.at), Ask::Game(row.game), "step {step}, {}: {}", s.title(), row.title);
+                assert_eq!(index.game(row.game).unwrap().title, row.title);
+            }
+        }
+        assert!(stale > 0, "no answer came late");
+        // Left alone, it reads what it is missing and stops asking.
+        fill(&mut s, &root(), &mut index, None, Some(&mut thumbs));
+        assert_eq!(s.wanted(), Wanted::default());
+    }
+
+    #[test]
+    fn lists_are_found_when_the_letters_were_opened_before_they_were_read() {
+        let (mut s, mut index, mut thumbs) = shown(vec![]);
+        s.button(Key::Y, true, false);
+        s.search_key();
+        fill(&mut s, &root(), &mut index, None, Some(&mut thumbs));
+        assert_eq!(s.title(), "Find a list");
+                keys(&mut s, &mut index, None, &mut thumbs, "A");
+        assert!(!s.panels.typed().is_empty());
+    }
+
+    #[test]
+    fn a_game_taken_out_under_a_search_is_struck_out_in_the_list() {
+        let (mut s, mut index, mut thumbs) = shown(vec![]);
+        keys(&mut s, &mut index, None, &mut thumbs, "X>AA");
+        keys(&mut s, &mut index, None, &mut thumbs, "BY>A");
+        assert_eq!((s.title().as_str(), s.view), ("Kids (1)", View::List));
+        s.button(Key::X, true, false);
+        s.search_key();
+        assert_eq!(s.view, View::Search);
+        fill(&mut s, &root(), &mut index, None, Some(&mut thumbs));
+        assert_eq!((s.gone.len(), list_text("Kids").as_str()), (1, ""));
+    }
+
+    #[test]
+    fn lists_that_could_not_be_read_are_read_again() {
+        let (mut s, mut index, mut thumbs) = shown(vec![]);
+        s.button(Key::Y, true, false);
+        assert!(s.wanted().overview);
+        s.put(Loaded { failed: true, ..Loaded::default() });
+        assert!(!s.panels.is_open() && s.note.is_some());
+        keys(&mut s, &mut index, None, &mut thumbs, "Y");
+        assert_eq!(s.title(), "Lists");
+        assert!(s.panels.is_open() && !s.panels.wants_overview());
+    }
+
+    #[test]
+    fn any_buttons_in_any_order() {
+        use crate::ui::games_lists::tracking;
+        let (mut s, mut index, mut thumbs) = shown(vec![3]);
+        let mut seed = 0x2545_f491u32;
+        let mut line = [0u8; 240];
+        let mut titles = std::collections::BTreeSet::new();
+        let (mut most, mut largest_block) = (0, 0);
+        for step in 0..6000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            // A and the arrows more often than what leaves a panel again.
+            let key = b"^v<>^v<>^v<>AAAAAXYBLRS"[(seed >> 8) as usize % 23] as char;
+            tracking::start();
+            keys(&mut s, &mut index, None, &mut thumbs, &key.to_string());
+            let (peak, largest, _) = tracking::stop();
+            (most, largest_block) = (most.max(peak), largest_block.max(largest));
+            s.set_starting(false);
+            assert!(s.edit.is_none(), "step {step}: {:?}", s.edit);
+            if step % 7 == 0 {
+                s.tick(700);
+            }
+            let title = s.title();
+            for y in (0..160).step_by(5) {
+                s.paint(y, 0, &mut line, &COLORS);
+            }
+            titles.insert(title);
+        }
+        // It has been everywhere.
+        for title in ["Lists", "Find a list", "Add to", "New list", "Rename", "Search", "Games"] {
+            assert!(titles.contains(title), "{title}: {titles:?}");
+        }
+        eprintln!("games: any buttons: peak {most}, largest block {largest_block}");
+        assert!(most > 0 && largest_block <= 24 * 1024 && most <= 64 * 1024, "{most} {largest_block}");
+    }
+
+    #[test]
+    fn a_list_is_of_the_console_that_is_shown() {
+        std::fs::create_dir_all(root().join("games/lists")).unwrap();
+        // One game of another console, one the card does not have.
+        std::fs::write(root().join("games/lists/Favorites.txt"), "roms/g9.gba\nroms/g2.gba\nroms/g5.gba\nroms/gone.gba\nroms/g5.gba\n").unwrap();
+        std::fs::write(root().join("games/lists/Even.txt"), "roms/g2.gba\n").unwrap();
         let (mut index, mut thumbs) = (index(), thumbs());
         let mut s = GamesScreen::new();
-        s.set_console(Some(Console { id: "Retro-Bub.MD".into(), name: "Mega Drive".into() }));
+        s.set_console(Some(Console { id: "Retro-Bub.MD".into(), name: "MD".into() }));
         assert!(s.set_active(true, SCREEN));
-        // As written on the card: in the order they were marked, one of them of another console,
-        // one that the index does not have.
-        let (opened, list) = open(&mut index, &[], &[9, 2, 5, 400, 5], Some("Retro-Bub.MD"), (thumbs.w, thumbs.h)).unwrap().unwrap();
-        assert_eq!(opened.favorites, [5, 9]);
+        let starred = favorites(&root(), &mut index).unwrap();
+        assert_eq!(starred, [2, 5, 9]);
+        let (opened, list) = open(&mut index, &[], starred, Some("Retro-Bub.MD"), (thumbs.w, thumbs.h)).unwrap().unwrap();
         s.set_index(opened);
-        fill(&mut s, &mut index, list.as_ref(), Some(&mut thumbs));
-        s.button(Key::Y, true, false);
-        fill(&mut s, &mut index, list.as_ref(), Some(&mut thumbs));
-        assert_eq!((s.title().as_str(), title(&s)), ("Mega Drive - Favorites (2)", "C1 game"));
-        let (opened, _) = open(&mut index, &[], &[9, 2, 5, 400, 5], None, (0, 0)).unwrap().unwrap();
-        assert_eq!(opened.favorites, [2, 5, 9]);
+        fill(&mut s, &root(), &mut index, list.as_ref(), Some(&mut thumbs));
+        keys(&mut s, &mut index, list.as_ref(), &mut thumbs, "Y");
+        assert_eq!(s.title(), "MD - Lists");
+        keys(&mut s, &mut index, list.as_ref(), &mut thumbs, "A");
+        assert_eq!((s.title().as_str(), title(&s)), ("MD - Favorites (2)", "C1 game"));
+        // The search inside it finds only its games.
+        keys(&mut s, &mut index, list.as_ref(), &mut thumbs, "S");
+        assert_eq!((s.title().as_str(), s.hit_count), ("Favorites - Search", 2));
+        keys(&mut s, &mut index, list.as_ref(), &mut thumbs, "S");
+        assert_eq!((s.title().as_str(), title(&s)), ("MD - Favorites (2)", "C1 game"));
+        // After a game: the same list, at the same game.
+        keys(&mut s, &mut index, list.as_ref(), &mut thumbs, "v");
+        assert_eq!(s.button(Key::A, true, false), Some(Action::Run(9)));
+        s.set_active(false, SCREEN);
+        assert!(s.set_active(true, SCREEN));
+        let (opened, _) = open(&mut index, &[], vec![2, 5, 9], Some("Retro-Bub.MD"), (thumbs.w, thumbs.h)).unwrap().unwrap();
+        s.set_index(opened);
+        fill(&mut s, &root(), &mut index, list.as_ref(), Some(&mut thumbs));
+        assert_eq!((s.title().as_str(), title(&s)), ("MD - Favorites (2)", "E1 game"));
+        keys(&mut s, &mut index, list.as_ref(), &mut thumbs, "BB");
+        assert_eq!((s.title().as_str(), s.count(), title(&s)), ("MD: 20 games", 20, "A1 game"));
     }
 
     #[test]
@@ -1610,7 +2143,7 @@ mod tests {
         assert_eq!((s.list.current(), s.letter), (Some(10), None));
         s.take_dirty();
         s.button(Key::Down, true, true);
-        fill(&mut s, &mut index, None, Some(&mut thumbs));
+        fill(&mut s, &root(), &mut index, None, Some(&mut thumbs));
         assert_eq!((s.list.current(), s.letter, title(&s)), (Some(12), Some('G'), "G0 game"));
         assert!(s.animating());
         // The letter is drawn in its plate, over the rows.
@@ -1737,10 +2270,10 @@ mod tests {
         assert!(s.set_active(true, SCREEN));
         assert_eq!(Some(s.title().as_str()), Some("Mega Drive"));
         // Games 3 and 4 were played last: only 3 is a Mega Drive game (the odd ones are).
-        let (opened, list) = open(&mut index, &[4, 3], &[], Some("Retro-Bub.MD"), (thumbs.w, thumbs.h)).unwrap().unwrap();
+        let (opened, list) = open(&mut index, &[4, 3], Vec::new(), Some("Retro-Bub.MD"), (thumbs.w, thumbs.h)).unwrap().unwrap();
         assert_eq!((opened.games, opened.listed, opened.recent.as_slice()), (20, true, &[3u32][..]));
         s.set_index(opened);
-        fill(&mut s, &mut index, list.as_ref(), Some(&mut thumbs));
+        fill(&mut s, &root(), &mut index, list.as_ref(), Some(&mut thumbs));
         assert_eq!(Some(s.title().as_str()), Some("Mega Drive: 20 games"));
         assert_eq!(s.count(), 21);
         // The game played last, then the console's games in the order of the index.
@@ -1748,10 +2281,10 @@ mod tests {
         assert_eq!(titles, ["B1 game", "A1 game", "B1 game", "C1 game"]);
         // R: the next letter that has games of this console.
         s.button(Key::R, true, false);
-        fill(&mut s, &mut index, list.as_ref(), Some(&mut thumbs));
+        fill(&mut s, &root(), &mut index, list.as_ref(), Some(&mut thumbs));
         assert_eq!(title(&s), "A1 game");
         s.button(Key::R, true, false);
-        fill(&mut s, &mut index, list.as_ref(), Some(&mut thumbs));
+        fill(&mut s, &root(), &mut index, list.as_ref(), Some(&mut thumbs));
         assert_eq!(title(&s), "B1 game");
         // A starts the game by its place in the index; B goes back to the consoles.
         assert_eq!(s.button(Key::A, true, false), Some(Action::Run(3)));
@@ -1759,7 +2292,7 @@ mod tests {
         assert_eq!(s.button(Key::B, true, false), Some(Action::Consoles));
 
         // A console the index has no games of, or an index without lists: nothing to show.
-        assert_eq!(open(&mut index, &[], &[], Some("Nobody.None"), (0, 0)).unwrap(), None);
+        assert_eq!(open(&mut index, &[], Vec::new(), Some("Nobody.None"), (0, 0)).unwrap(), None);
     }
 
     #[test]
@@ -1803,7 +2336,7 @@ mod tests {
         press(&mut s, &mut index, &mut thumbs, Key::Down);
         let (cover, pixels) = (s.cover, s.cover_px.clone());
         // The picture of a game the list has left since.
-        s.put(Loaded { rows: Vec::new(), cover: Some((u32::MAX - 1, vec![0; 4])), found: None });
+        s.put(Loaded { rows: Vec::new(), cover: Some((u32::MAX - 1, vec![0; 4])), ..Loaded::default() });
         assert_eq!((s.cover, &s.cover_px), (cover, &pixels));
         // Nothing is missing, so nothing is asked for again.
         assert_eq!(s.wanted(), Wanted::default());
@@ -1829,8 +2362,8 @@ mod tests {
         let mut index = index();
         let mut s = GamesScreen::new();
         s.set_active(true, SCREEN);
-        s.set_index(open(&mut index, &[], &[], None, (0, 0)).unwrap().unwrap().0);
-        fill(&mut s, &mut index, None, None::<&mut Thumbs<Cursor<Vec<u8>>>>);
+        s.set_index(open(&mut index, &[], Vec::new(), None, (0, 0)).unwrap().unwrap().0);
+        fill(&mut s, &root(), &mut index, None, None::<&mut Thumbs<Cursor<Vec<u8>>>>);
         assert_eq!(s.container().w, 232);
         assert_eq!(s.wanted(), Wanted::default());
     }
@@ -1842,10 +2375,10 @@ mod tests {
             Index::open(Cursor::new(games_index::build(&[("Game-Bub.GBA", "GBA")], &[(long, 0, "a.gba", NO_THUMB)]))).unwrap();
         let mut s = GamesScreen::new();
         s.set_active(true, SCREEN);
-        let mut opened = open(&mut index, &[], &[], None, (64, 64)).unwrap().unwrap().0;
+        let mut opened = open(&mut index, &[], Vec::new(), None, (64, 64)).unwrap().unwrap().0;
         opened.games = 1;
         s.set_index(opened);
-        fill(&mut s, &mut index, None, None::<&mut Thumbs<Cursor<Vec<u8>>>>);
+        fill(&mut s, &root(), &mut index, None, None::<&mut Thumbs<Cursor<Vec<u8>>>>);
         s.take_dirty();
         assert!(s.animating());
         s.tick(900);

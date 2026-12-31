@@ -11,7 +11,7 @@ use super::widgets::{self, Colors, Dirty, BTN_B, GAP, HINT, LINE, STATUS};
 const TITLE: &str = "Retro Bub firmware";
 /// The version of this firmware. The package's version stays that of the official firmware it is
 /// based on: the link between consoles and the check after an update read that one.
-pub const RETRO_BUB_VERSION: &str = "0.8.0";
+pub const RETRO_BUB_VERSION: &str = "0.9.0";
 const LEGAL: &str = "Retro Bub is an unofficial firmware for Game Bub, by florin-byte. It is not made or supported by Second Bedroom LLC.\n\nBased on the official Game Bub firmware by Eli Lipsitz.\n\nGame Bub™ is a trademark of Second Bedroom LLC.\n\nOpen source, GPL-3.0. Source, licenses and credits: retrobub-firmware at github.com/florin-byte";
 /// How far a press of up or down moves the About page.
 const STEP: i32 = 4;
@@ -44,7 +44,7 @@ pub struct InfoScreen {
     which: Which,
     screen: Rect,
     about: About,
-    /// "Retro Bub 0.8.0" and "Game Bub 1.1.0", made when the page opens.
+    /// "Retro Bub 0.9.0" and "Game Bub 1.1.0", made when the page opens.
     ours: String,
     based: String,
     /// Pixels of the About page above the top of its window.
@@ -378,7 +378,7 @@ mod tests {
     fn every_line_can_be_drawn() {
         let colors = Colors {
             bg: 0u8, surface: 1, surface_alt: 2, highlight: 3, border: 4, border_dim: 5, text: 6,
-            text_dim: 7, text_secondary: 8, icon: 9, fg: 10, fg_highlight: 11, fg_surface: 12,
+            text_dim: 7, text_secondary: 8, icon: 9, fg: 10, fg_highlight: 11, fg_surface: 12, fg_accent: 27,
             logo_face: 13, logo_shadow: 14, fg_rgba: [15, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
             border_rgb: [23, 0, 0], surface_rgb: [24, 0, 0], track_rgb: [25, 0, 0], level_rgb: [26, 0, 0],
         };

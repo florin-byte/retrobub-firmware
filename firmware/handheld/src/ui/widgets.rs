@@ -43,6 +43,8 @@ pub struct Colors<P> {
     /// The logo of the main menu: its face and its shadow.
     pub logo_face: P,
     pub logo_shadow: P,
+    /// GB-435: a text over `logo_face` (a selected tag): black or white, whichever is easier to read.
+    pub fg_accent: P,
     /// The UI's text color as it is, slightly transparent (red, green, blue, opacity): for text
     /// over a picture.
     pub fg_rgba: [u8; 4],

@@ -56,10 +56,16 @@ pub struct Found {
     pub next: u64,
 }
 
+/// GB-435: the games the lists, genres and folders are made of: as many as the card page and the
+/// script put in an index. (An index made before they had a limit may hold more.)
+pub const VISITED_MAX: u32 = 8192;
+
 /// No picture.
 pub const NO_THUMB: u32 = u32::MAX;
 /// The games played last that are kept.
 pub const RECENT_MAX: usize = 10;
+/// The maximum number of matching games kept while searching.
+pub const SEARCH_MAX: usize = 3072;
 
 const MAX_CORES: usize = 64;
 /// The most a header, an entry of the table of cores or a record may take, and the most games.
@@ -70,6 +76,8 @@ pub const MAX_GAMES: u32 = 100_000;
 pub const RECENT_BYTES: u64 = 8 * 1024;
 pub const FAVORITES_MAX: usize = 200;
 pub const FAVORITES_BYTES: u64 = 64 * 1024;
+/// A list line longer than this is ignored.
+pub const LIST_LINE_MAX: usize = 512;
 const TITLE: usize = 64;
 const MAX_SIDE: usize = 128;
 
@@ -97,6 +105,10 @@ pub struct Game {
     pub title: String,
     /// Its core in the table of cores.
     pub core: u8,
+    /// Low and high nibbles: the first and second genre, or zero.
+    pub genres: u8,
+    /// One of the Arcade Classics.
+    pub arcade: bool,
     /// Its picture in `thumbs.rbt`, or `NO_THUMB`.
     pub thumb: u32,
     path_at: u32,
@@ -106,7 +118,7 @@ pub struct Game {
 impl Game {
     /// In the place of a record that could not be read.
     pub fn unreadable() -> Self {
-        Game { title: "?".to_string(), core: u8::MAX, thumb: NO_THUMB, path_at: 0, path_len: 0 }
+        Game { title: "?".to_string(), core: u8::MAX, genres: 0, arcade: false, thumb: NO_THUMB, path_at: 0, path_len: 0 }
     }
 }
 
@@ -282,6 +294,8 @@ impl<R: Read + Seek> Index<R> {
             path_at: u32_at(r, 64),
             path_len: u16_at(r, 68),
             core: r[70],
+            genres: r[71],
+            arcade: r[76] & 1 != 0,
             thumb: u32_at(r, 72),
         }
     }
@@ -295,6 +309,44 @@ impl<R: Read + Seek> Index<R> {
         self.file.seek(SeekFrom::Start(self.records_at() + index as u64 * self.record as u64))?;
         self.file.read_exact(&mut r)?;
         Ok(Self::parse(&r))
+    }
+
+    /// GB-435: go through all the games in their order; with `paths`, each with the path of its
+    /// file (without, or when it has none that can be read: an empty one). The card is read a few
+    /// kilobytes at a time: the paths lie in the order of the games, so that they too are read
+    /// once from one end to the other.
+    pub fn visit(&mut self, paths: bool, mut visit: impl FnMut(u16, &Game, &str) -> io::Result<()>) -> io::Result<()> {
+        const BATCH: u32 = 32;
+        const WINDOW: u32 = 4096;
+        let mut records = vec![0; (BATCH * self.record) as usize];
+        let mut window = vec![0; if paths { WINDOW as usize } else { 0 }];
+        // The part of the paths in `window`.
+        let (mut at, mut len) = (0u32, 0u32);
+        let mut first = 0;
+        let count = self.games.min(VISITED_MAX);
+        while first < count {
+            let n = BATCH.min(count - first);
+            self.file.seek(SeekFrom::Start(self.records_at() + first as u64 * self.record as u64))?;
+            self.file.read_exact(&mut records[..(n * self.record) as usize])?;
+            for i in 0..n {
+                let game = Self::parse(&records[(i * self.record) as usize..]);
+                let need = game.path_len as u32;
+                let left = self.pool_len.saturating_sub(game.path_at);
+                if !paths || need == 0 || need > 255 || need > left {
+                    visit((first + i) as u16, &game, "")?;
+                    continue;
+                }
+                if game.path_at < at || game.path_at + need > at + len {
+                    (at, len) = (game.path_at, left.min(WINDOW));
+                    self.file.seek(SeekFrom::Start(self.pool_at as u64 + at as u64))?;
+                    self.file.read_exact(&mut window[..len as usize])?;
+                }
+                let from = (game.path_at - at) as usize;
+                visit((first + i) as u16, &game, std::str::from_utf8(&window[from..from + need as usize]).unwrap_or(""))?;
+            }
+            first += n;
+        }
+        Ok(())
     }
 
     /// The path of a game's file, from the root of the card.
@@ -343,7 +395,12 @@ impl<R: Read + Seek> Index<R> {
                 .filter(|(_, g)| paths.iter().zip(&found).any(|(p, f)| f.is_none() && g.path_len as usize == p.len()))
                 .collect();
             for (index, game) in same {
-                let Ok(path) = self.path(&game) else { continue };
+                let path = match self.path(&game) {
+                    Ok(path) => path,
+                    // A damaged record is no game of a list; a card that does not read says nothing.
+                    Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
+                    Err(e) => return Err(e),
+                };
                 if let Some(at) = paths.iter().zip(&found).position(|(p, f)| f.is_none() && *p == path) {
                     found[at] = Some(index);
                     left -= 1;
@@ -357,7 +414,9 @@ impl<R: Read + Seek> Index<R> {
     /// GB-394: find titles containing `text` and the characters that may follow it. The titles
     /// in which the text begins a word come first ("MAR": "Mario Kart" before "Nightmare"), each
     /// group in the order of the index.
-    pub fn search(&mut self, text: &str, cores: Option<&[u8]>, most: usize) -> io::Result<Found> {
+    ///
+    /// GB-435: `among`: only these games are looked through (places in the index, in its order).
+    pub fn search(&mut self, text: &str, cores: Option<&[u8]>, among: Option<&[u16]>, most: usize) -> io::Result<Found> {
         // All the records are read at every key: in few reads.
         const BATCH: u32 = 64;
         let mut found = Found::default();
@@ -374,6 +433,9 @@ impl<R: Read + Seek> Index<R> {
             for i in 0..n {
                 let game = Self::parse(&bytes[(i * self.record) as usize..]);
                 if cores.is_some_and(|allowed| !allowed.contains(&game.core)) {
+                    continue;
+                }
+                if among.is_some_and(|games| u16::try_from(first + i).map_or(true, |at| games.binary_search(&at).is_err())) {
                     continue;
                 }
                 fold_into(&game.title, &mut folded);
@@ -552,26 +614,107 @@ pub fn favorite_set(list: &mut Vec<(u32, String)>, index: u32, path: &str, on: b
     true
 }
 
-/// The lines of `recent.txt` (or of `favorites.txt`) as they stand in this index: a game that has
-/// moved is looked for, one that is gone is left out. True: the list has changed and is to be
-/// written again.
-pub fn recent_resolve<R: Read + Seek>(index: &mut Index<R>, list: &mut Vec<(u32, String)>) -> bool {
-    let moved: Vec<usize> = (0..list.len())
-        .filter(|&i| {
-            let (at, path) = &list[i];
-            !index.game(*at).and_then(|g| index.path(&g)).is_ok_and(|p| p == *path)
-        })
-        .collect();
+/// Read a bounded text list without buffering the whole file. Long lines are skipped.
+pub fn read_list<R: Read>(reader: R, bytes: u64, most: usize) -> io::Result<Vec<(u32, String)>> {
+    use std::io::BufRead;
+    let mut reader = io::BufReader::with_capacity(LIST_LINE_MAX, reader);
+    let mut list = Vec::new();
+    let mut line = [0u8; LIST_LINE_MAX];
+    let mut used = 0usize;
+    let mut long = false;
+    let mut read = 0u64;
+    while read < bytes && list.len() < most {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            break;
+        }
+        let n = available.len().min((bytes - read) as usize);
+        for &byte in &available[..n] {
+            read += 1;
+            if byte == b'\n' {
+                if !long {
+                    let parsed = String::from_utf8_lossy(&line[..used]);
+                    list.extend(list_parse(&parsed, 1));
+                }
+                used = 0;
+                long = false;
+                if list.len() == most {
+                    break;
+                }
+            } else if !long {
+                if used == line.len() {
+                    long = true;
+                    used = 0;
+                } else {
+                    line[used] = byte;
+                    used += 1;
+                }
+            }
+        }
+        reader.consume(n);
+    }
+    if read <= bytes && used > 0 && !long && list.len() < most {
+        let parsed = String::from_utf8_lossy(&line[..used]);
+        list.extend(list_parse(&parsed, 1));
+    }
+    Ok(list)
+}
+
+/// GB-435: the lines of `recent.txt` as they stand in this index: a game that has moved is looked
+/// for, one that is gone is left out. True: the list has changed and is to be written again. An
+/// error: the card could not be read; the list is as it was and its places are not to be used.
+pub fn recent_resolve<R: Read + Seek>(index: &mut Index<R>, list: &mut Vec<(u32, String)>) -> io::Result<bool> {
+    resolve_list(index, list, false)
+}
+
+/// As `recent_resolve`, for the favorites: a game that is gone stays in the list, without a place
+/// (`u32::MAX`), and is looked for again the next time.
+pub fn favorites_resolve<R: Read + Seek>(index: &mut Index<R>, list: &mut Vec<(u32, String)>) -> io::Result<bool> {
+    resolve_list(index, list, true)
+}
+
+fn resolve_list<R: Read + Seek>(index: &mut Index<R>, list: &mut Vec<(u32, String)>, keep_missing: bool) -> io::Result<bool> {
+    let mut moved = Vec::new();
+    for (i, (at, path)) in list.iter().enumerate() {
+        let matches = if *at < index.count() {
+            match index.game(*at).and_then(|g| index.path(&g)) {
+                Ok(current) => current == *path,
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => false,
+                Err(e) => return Err(e),
+            }
+        } else {
+            false
+        };
+        if !matches {
+            moved.push(i);
+        }
+    }
     if moved.is_empty() {
-        return false;
+        return Ok(false);
     }
     let paths: Vec<&str> = moved.iter().map(|&i| list[i].1.as_str()).collect();
-    let found = index.find_all(&paths).unwrap_or_else(|_| vec![None; moved.len()]);
-    for (&i, place) in moved.iter().zip(&found) {
-        list[i].0 = place.unwrap_or(u32::MAX);
+    let found = index.find_all(&paths)?;
+    let mut changed = false;
+    for (&i, place) in moved.iter().zip(found) {
+        match place {
+            Some(place) => {
+                changed |= list[i].0 != place;
+                list[i].0 = place;
+            }
+            None if keep_missing => {
+                changed |= list[i].0 != u32::MAX;
+                list[i].0 = u32::MAX;
+            }
+            None => {
+                changed = true;
+                list[i].0 = u32::MAX;
+            }
+        }
     }
-    list.retain(|(at, _)| *at != u32::MAX);
-    true
+    if !keep_missing {
+        list.retain(|(at, _)| *at != u32::MAX);
+    }
+    Ok(changed)
 }
 
 /// An index made in memory, for the tests and the host harness: `(title, core, path, thumb)` in
@@ -671,6 +814,28 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
+    struct FailRead {
+        cursor: Cursor<Vec<u8>>,
+        calls: usize,
+        fail_at: usize,
+    }
+
+    impl Read for FailRead {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            self.calls += 1;
+            if self.calls == self.fail_at {
+                return Err(io::Error::other("injected read error"));
+            }
+            self.cursor.read(out)
+        }
+    }
+
+    impl Seek for FailRead {
+        fn seek(&mut self, at: SeekFrom) -> io::Result<u64> {
+            self.cursor.seek(at)
+        }
+    }
+
     const CORES: [(&str, &str); 2] = [("Game-Bub.GBA", "GBA"), ("Retro-Bub.Saturn", "SAT")];
 
     fn sample() -> Vec<u8> {
@@ -708,7 +873,7 @@ mod tests {
     #[test]
     fn searches_titles_and_reports_following_keys() {
         let mut index = Index::open(Cursor::new(search_sample())).unwrap();
-        let empty = index.search("", None, usize::MAX).unwrap();
+        let empty = index.search("", None, None, usize::MAX).unwrap();
         assert_eq!(empty.games, [0, 1, 2, 3, 4]);
         assert_eq!(empty.count, 5);
         let expected = [b'I', b'M', b'W', b'K', b'E', b'T', b'R', b'O', b'D', b'S', b'U', b'P', b'A', b'L', b' '];
@@ -717,19 +882,19 @@ mod tests {
         });
         assert_eq!(empty.next, expected_mask & !(1u64 << 36));
 
-        let mar = index.search("MAR", None, 10).unwrap();
+        let mar = index.search("MAR", None, None, 10).unwrap();
         assert_eq!(mar.games, [0, 1, 4]);
         assert_eq!(mar.count, 3);
         assert_eq!(mar.next, 1u64 << SEARCH_KEYS.iter().position(|&key| key == b'I').unwrap());
 
-        let filtered = index.search("MAR", Some(&[1]), 10).unwrap();
+        let filtered = index.search("MAR", Some(&[1]), None, 10).unwrap();
         assert_eq!((filtered.games, filtered.count, filtered.next), (vec![], 0, 0));
-        let limited = index.search("MAR", Some(&[0]), 1).unwrap();
+        let limited = index.search("MAR", Some(&[0]), None, 1).unwrap();
         assert_eq!(limited.games, [0]);
         assert_eq!(limited.count, 3);
-        assert_eq!(index.search("NO MATCH", None, 10).unwrap(), Found::default());
+        assert_eq!(index.search("NO MATCH", None, None, 10).unwrap(), Found::default());
 
-        let with_space = index.search("SUPER M", None, 10).unwrap();
+        let with_space = index.search("SUPER M", None, None, 10).unwrap();
         assert_eq!(with_space.games, [0, 3]);
         assert_eq!(with_space.count, 2);
         assert_eq!(with_space.next, 1u64 << SEARCH_KEYS.iter().position(|&key| key == b'A').unwrap());
@@ -737,17 +902,27 @@ mod tests {
         // The titles in which the text begins a word come first.
         let words = build(&CORES, &[("Nightmare", 0, "a", NO_THUMB), ("Dr. Mario", 0, "b", NO_THUMB), ("Smart", 0, "c", NO_THUMB), ("Mars", 0, "d", NO_THUMB)]);
         let mut words = Index::open(Cursor::new(words)).unwrap();
-        assert_eq!(words.search("MAR", None, 10).unwrap().games, [1, 3, 0, 2]);
-        assert_eq!((words.search("MAR", None, 3).unwrap().games, words.search("MAR", None, 1).unwrap().games), (vec![1, 3, 0], vec![1]));
+        assert_eq!(words.search("MAR", None, None, 10).unwrap().games, [1, 3, 0, 2]);
+        assert_eq!((words.search("MAR", None, None, 3).unwrap().games, words.search("MAR", None, None, 1).unwrap().games), (vec![1, 3, 0], vec![1]));
         // After a word comes its space.
-        assert_eq!(index.search("SUPER", None, 10).unwrap().next, 1u64 << 36);
-        let trailing_space = index.search("SUPER ", None, 10).unwrap();
+        assert_eq!(index.search("SUPER", None, None, 10).unwrap().next, 1u64 << 36);
+        let trailing_space = index.search("SUPER ", None, None, 10).unwrap();
         assert_eq!(trailing_space.games, [0, 3]);
         assert_eq!(trailing_space.next, 1u64 << SEARCH_KEYS.iter().position(|&key| key == b'M').unwrap());
 
-        let end = index.search("WORLD", Some(&[0]), 10).unwrap();
+        let end = index.search("WORLD", Some(&[0]), None, 10).unwrap();
         assert_eq!(end.games, [0]);
         assert_eq!((end.count, end.next), (1, 0));
+    }
+
+    #[test]
+    fn search_keeps_the_exact_count_with_a_bounded_result() {
+        let paths: Vec<String> = (0..9000).map(|i| format!("g{i}")).collect();
+        let games: Vec<(&str, u8, &str, u32)> = paths.iter().map(|p| ("MATCH", 0, p.as_str(), NO_THUMB)).collect();
+        let mut index = Index::open(Cursor::new(build(&[("core", "GBA")], &games))).unwrap();
+        let found = index.search("MATCH", None, None, SEARCH_MAX).unwrap();
+        assert_eq!(found.games.len(), SEARCH_MAX);
+        assert_eq!(found.count, 9000);
     }
 
     #[test]
@@ -867,9 +1042,9 @@ mod tests {
         let mut list = recent_parse("2\tsaturn/Nights/Nights.cue\n0\troms/gba/Zelda.gba\r\n7\tgone.gba\nnonsense\n");
         assert_eq!(list.len(), 3);
         // The second has moved, the third is gone.
-        assert!(recent_resolve(&mut index, &mut list));
+        assert!(recent_resolve(&mut index, &mut list).unwrap());
         assert_eq!(list, [(2, "saturn/Nights/Nights.cue".to_string()), (3, "roms/gba/Zelda.gba".to_string())]);
-        assert!(!recent_resolve(&mut index, &mut list));
+        assert!(!recent_resolve(&mut index, &mut list).unwrap());
         recent_push(&mut list, 3, "roms/gba/Zelda.gba");
         assert_eq!(list[0].0, 3);
         assert_eq!(list.len(), 2);
@@ -891,7 +1066,7 @@ mod tests {
         assert_eq!(list_parse(&recent_text(&list), FAVORITES_MAX), list);
         // Both that moved are found in one pass.
         assert_eq!(index.find_all(&["roms/gba/Zelda.gba", "gone.gba", "saturn/Nights/Nights.cue"]).unwrap(), [Some(3), None, Some(2)]);
-        assert!(recent_resolve(&mut index, &mut list));
+        assert!(recent_resolve(&mut index, &mut list).unwrap());
         assert_eq!(list, [(2, "saturn/Nights/Nights.cue".to_string()), (3, "roms/gba/Zelda.gba".to_string())]);
         assert!(favorite_set(&mut list, 3, "roms/gba/Zelda.gba", false));
         assert!(!favorite_set(&mut list, 3, "roms/gba/Zelda.gba", false));
@@ -900,6 +1075,68 @@ mod tests {
         let mut full: Vec<(u32, String)> = (0..FAVORITES_MAX as u32).map(|i| (i, format!("g{i}"))).collect();
         assert!(!favorite_set(&mut full, 999, "one more", true));
         assert_eq!(full.len(), FAVORITES_MAX);
+    }
+
+    #[test]
+    fn every_read_error_leaves_a_list_unchanged() {
+        let original = vec![
+            (2, "saturn/Nights/Nights.cue".to_string()),
+            (0, "roms/gba/Zelda.gba".to_string()),
+        ];
+        let mut completed = false;
+        for fail_at in 1..64 {
+            let file = FailRead { cursor: Cursor::new(sample()), calls: 0, fail_at: usize::MAX };
+            let mut index = Index::open(file).unwrap();
+            index.file.calls = 0;
+            index.file.fail_at = fail_at;
+            let mut list = original.clone();
+            if recent_resolve(&mut index, &mut list).is_ok() {
+                completed = true;
+                break;
+            }
+            assert_eq!(list, original, "read {fail_at}");
+        }
+        assert!(completed);
+        completed = false;
+        for fail_at in 1..64 {
+            let file = FailRead { cursor: Cursor::new(sample()), calls: 0, fail_at: usize::MAX };
+            let mut index = Index::open(file).unwrap();
+            index.file.calls = 0;
+            index.file.fail_at = fail_at;
+            let mut list = original.clone();
+            if favorites_resolve(&mut index, &mut list).is_ok() {
+                completed = true;
+                break;
+            }
+            assert_eq!(list, original, "favorite read {fail_at}");
+        }
+        assert!(completed);
+    }
+
+    #[test]
+    fn missing_favorite_is_retained_and_found_after_it_reappears() {
+        let mut list = vec![(3, "roms/gba/relocated.gba".to_string())];
+        let mut index = Index::open(Cursor::new(sample())).unwrap();
+        assert!(favorites_resolve(&mut index, &mut list).unwrap());
+        assert_eq!(list[0].0, u32::MAX);
+        assert!(!favorites_resolve(&mut index, &mut list).unwrap());
+        assert_eq!(list.len(), 1);
+
+        let games = [("Moved", 0, "roms/gba/relocated.gba", NO_THUMB)];
+        let mut index = Index::open(Cursor::new(build(&[("core", "GBA")], &games))).unwrap();
+        assert!(favorites_resolve(&mut index, &mut list).unwrap());
+        assert_eq!(list[0].0, 0);
+    }
+
+    #[test]
+    fn list_reader_is_bounded_and_handles_text_edges() {
+        let text = format!("0\ttoo-long-{}\n1\tone\r\n2\ttwo", "x".repeat(LIST_LINE_MAX));
+        let list = read_list(Cursor::new(text.into_bytes()), 4096, 10).unwrap();
+        assert_eq!(list, [(1, "one".to_string()), (2, "two".to_string())]);
+        let invalid = b"3\tbad\xffpath\n";
+        assert_eq!(read_list(Cursor::new(invalid), 64, 10).unwrap()[0].1, "bad\u{fffd}path");
+        let capped = read_list(Cursor::new(b"0\tone\n1\ttwo\n"), 8, 10).unwrap();
+        assert_eq!(capped, [(0, "one".to_string())]);
     }
 
     #[test]

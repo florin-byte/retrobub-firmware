@@ -42,8 +42,18 @@ mod ui {
     pub mod games_index;
     #[path = "../../../../src/ui/games_scan.rs"]
     pub mod games_scan;
+    #[path = "../../../../src/ui/games_keys.rs"]
+    pub mod games_keys;
+    #[path = "../../../../src/ui/games_lists.rs"]
+    pub mod games_lists;
+    #[path = "../../../../src/ui/games_genres.rs"]
+    pub mod games_genres;
+    #[path = "../../../../src/ui/games_panels.rs"]
+    pub mod games_panels;
     #[path = "../../../../src/ui/games_screen.rs"]
     pub mod games_screen;
+    #[path = "../../../../src/ui/games_tags.rs"]
+    pub mod games_tags;
     #[path = "../../../../src/ui/tools_screen.rs"]
     pub mod tools_screen;
     #[path = "../../../../src/ui/info_screen.rs"]
@@ -89,6 +99,8 @@ use ui::chrome;
 use ui::power_menu;
 use ui::cores_screen;
 use ui::games_index;
+use ui::games_lists;
+use ui::games_tags;
 use ui::games_screen;
 use ui::game_pages;
 use ui::main_menu_screen;
@@ -187,6 +199,8 @@ unsafe impl GlobalAlloc for Counting {
         let pointer = System.alloc(layout);
         #[cfg(test)]
         ui::games_scan::tracking::allocation(pointer as usize, layout.size());
+        #[cfg(test)]
+        ui::games_lists::tracking::allocation(layout.size());
         pointer
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
@@ -194,6 +208,8 @@ unsafe impl GlobalAlloc for Counting {
         BLOCKS.fetch_sub(1, Ordering::Relaxed);
         #[cfg(test)]
         ui::games_scan::tracking::deallocation(ptr as usize);
+        #[cfg(test)]
+        ui::games_lists::tracking::deallocation(layout.size());
         System.dealloc(ptr, layout)
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
@@ -204,6 +220,11 @@ unsafe impl GlobalAlloc for Counting {
         let pointer = System.realloc(ptr, layout, new_size);
         #[cfg(test)]
         ui::games_scan::tracking::allocation(pointer as usize, new_size);
+        // Both are there while the contents are copied.
+        #[cfg(test)]
+        ui::games_lists::tracking::allocation(new_size);
+        #[cfg(test)]
+        ui::games_lists::tracking::deallocation(layout.size());
         pointer
     }
 }
@@ -368,6 +389,10 @@ const SCENES: &[&str] = &[
     "tools_scan_done",
     "tools_scan_covers",
     "tools_scan_done_new",
+    "tools_scan_folders",
+    "tools_folders",
+    "tools_folders@rev4",
+    "tools_folders_dark",
     "tools_scan_error",
     "tools_scan_nocard",
     "tools_scan@rev4",
@@ -569,6 +594,46 @@ const SCENES: &[&str] = &[
     "games_search_del",
     "games_search_space",
     "games_search_close",
+    // GB-435: Y: the lists as covers, tags and tiles; what a list says of itself; one of them open;
+    // X: which list; a new one, its name, the changes to one; Select: a list by its name.
+    "lists",
+    "lists@rev4",
+    "lists_dark",
+    "lists_sky",
+    "lists_own",
+    "lists_genre",
+    "lists_folder",
+    "lists_new",
+    "lists_empty",
+    "lists_tags",
+    "lists_tags@rev4",
+    "lists_tiles",
+    "lists_tiles@rev4",
+    "lists_console",
+    "lists_nogenres",
+    "lists_loading",
+    "lists_open",
+    "lists_open@rev4",
+    "lists_open_gone",
+    "lists_open_none",
+    "lists_open_search",
+    "lists_find",
+    "lists_find_ra",
+    "lists_found",
+    "lists_add",
+    "lists_add@rev4",
+    "lists_add_in",
+    "lists_add_tiles",
+    "lists_ideas",
+    "lists_type",
+    "lists_type_name",
+    "lists_made",
+    "lists_change",
+    "lists_change_delete",
+    "lists_sure",
+    "lists_sure_dark",
+    "lists_deleted",
+    "lists_keep",
     "games+vol50",
     "games+note",
     // GB-344: the Setup screen, before it moves to the firmware. Its first page (transparent, over
@@ -1021,17 +1086,6 @@ impl route::Host for Stub {
             Some(games_screen::Action::MainMenu) => set_screen(ScreenId::MainMenu),
             Some(games_screen::Action::Consoles) => set_screen(ScreenId::Cores),
             Some(games_screen::Action::View) => chrome::with(|c| c.set_title(&games_screen::with(|s| s.title()))),
-            // As the firmware's worker: the card's list of favorites.
-            Some(games_screen::Action::Favorite(game, on)) => {
-                chrome::with(|c| c.set_title(&games_screen::with(|s| s.title())));
-                GAMES_CARD.with(|c| {
-                    let favorites = &mut c.borrow_mut().favorites;
-                    favorites.retain(|&g| g != game);
-                    if on {
-                        favorites.push(game);
-                    }
-                });
-            }
             _ => {}
         }
     }
@@ -1321,17 +1375,36 @@ fn set_screen(screen: ScreenId) {
 /// GB-348: the games index of the card: made here, or read from the folder `UI_GAMES_DIR` (to look
 /// at what `scripts/rev2/make_games_index.py` wrote).
 struct GamesCard {
-    index: Option<Vec<u8>>,
-    thumbs: Option<Vec<u8>>,
+    /// GB-435: the root of the card, a folder of the PC: the lists are read and written there.
+    root: Option<PathBuf>,
     recent: Vec<u32>,
-    /// GB-392: as the card's `favorites.txt`.
-    favorites: Vec<u32>,
 }
 
+type GamesFiles = (games_index::Index<fs::File>, Option<games_index::ConsoleList>, Option<games_index::Thumbs<fs::File>>, PathBuf);
+
 thread_local! {
-    static GAMES_CARD: RefCell<GamesCard> = const { RefCell::new(GamesCard { index: None, thumbs: None, recent: Vec::new(), favorites: Vec::new() }) };
-    static GAMES_OPEN: RefCell<Option<(games_index::Index<Cursor<Vec<u8>>>, Option<games_index::ConsoleList>, Option<games_index::Thumbs<Cursor<Vec<u8>>>>)>> =
-        const { RefCell::new(None) };
+    static GAMES_CARD: RefCell<GamesCard> = const { RefCell::new(GamesCard { root: None, recent: Vec::new() }) };
+    static GAMES_OPEN: RefCell<Option<GamesFiles>> = const { RefCell::new(None) };
+}
+
+/// A new card with this index, these pictures and no lists.
+fn games_card_put(index: &[u8], thumbs: Option<&[u8]>, recent: &[u32]) -> PathBuf {
+    static CARDS: AtomicUsize = AtomicUsize::new(0);
+    let root = std::env::temp_dir().join(format!("ui_card_{}_{}", std::process::id(), CARDS.fetch_add(1, Ordering::Relaxed)));
+    let _ = fs::remove_dir_all(&root);
+    let games = root.join(games_index::DIR);
+    fs::create_dir_all(games.join("lists")).unwrap();
+    fs::write(games.join(games_index::INDEX), index).unwrap();
+    if let Some(thumbs) = thumbs {
+        fs::write(games.join(games_index::THUMBS), thumbs).unwrap();
+    }
+    GAMES_CARD.with(|c| {
+        let old = c.replace(GamesCard { root: Some(root.clone()), recent: recent.to_vec() });
+        if let Some(old) = old.root {
+            let _ = fs::remove_dir_all(old);
+        }
+    });
+    root
 }
 
 const GAME_NAMES: [&str; 24] = [
@@ -1363,31 +1436,80 @@ fn games_card(n: usize, thumbs: bool, recent: &[u32]) {
         })
         .collect();
     let index = games_index::build(&cores, &games);
+    let pictures = thumbs.then(|| self::pictures(pictures as usize));
+    games_card_put(&index, pictures.as_deref(), recent);
+}
+
+/// The pictures of `pictures` games.
+fn pictures(pictures: usize) -> Vec<u8> {
     // The pictures: a box with a frame and two bands, in a color of its own, not as wide as its
     // place (the rest is transparent, as around a picture that is taller than wide).
-    let pictures = thumbs.then(|| {
-        const SIZE: usize = 80;
-        let mut out = games_index::build_thumbs(SIZE as u16, SIZE as u16, &vec![0; pictures as usize]);
-        for p in 0..pictures as usize {
-            let color = |r: u16, g: u16, b: u16| 0x8000 | r << 10 | g << 5 | b;
-            let (r, g, b) = ((p * 7 % 24 + 6) as u16, (p * 13 % 24 + 6) as u16, (p * 5 % 24 + 6) as u16);
-            for y in 0..SIZE {
-                for x in 10..SIZE - 10 {
-                    let pixel = if x == 10 || x == SIZE - 11 || y == 0 || y == SIZE - 1 {
-                        color(31, 31, 31)
-                    } else if (24..34).contains(&y) {
-                        color(31 - r, 31 - g, 31 - b)
-                    } else {
-                        color(r, g, b)
-                    };
-                    let at = 16 + (p * SIZE * SIZE + y * SIZE + x) * 2;
-                    out[at..at + 2].copy_from_slice(&pixel.to_le_bytes());
-                }
+    const SIZE: usize = 80;
+    let mut out = games_index::build_thumbs(SIZE as u16, SIZE as u16, &vec![0; pictures]);
+    for p in 0..pictures {
+        let color = |r: u16, g: u16, b: u16| 0x8000 | r << 10 | g << 5 | b;
+        let (r, g, b) = ((p * 7 % 24 + 6) as u16, (p * 13 % 24 + 6) as u16, (p * 5 % 24 + 6) as u16);
+        for y in 0..SIZE {
+            for x in 10..SIZE - 10 {
+                let pixel = if x == 10 || x == SIZE - 11 || y == 0 || y == SIZE - 1 {
+                    color(31, 31, 31)
+                } else if (24..34).contains(&y) {
+                    color(31 - r, 31 - g, 31 - b)
+                } else {
+                    color(r, g, b)
+                };
+                let at = 16 + (p * SIZE * SIZE + y * SIZE + x) * 2;
+                out[at..at + 2].copy_from_slice(&pixel.to_le_bytes());
             }
         }
-        out
-    });
-    GAMES_CARD.with(|c| *c.borrow_mut() = GamesCard { index: Some(index), thumbs: pictures, recent: recent.to_vec(), favorites: Vec::new() });
+    }
+    out
+}
+
+/// GB-435: a card with lists, genres and folders, as one is after some use.
+fn games_card_lists(genres: bool) {
+    let folders = ["", "", "00 Top 20/", "Hidden Gems/", "", "Racing/"];
+    let names = [
+        "Advance Wars", "Banjo-Kazooie", "Castlevania - Aria of Sorrow", "Columns", "Donkey Kong", "Dr. Mario",
+        "Ecco the Dolphin", "F-Zero - Maximum Velocity", "Golden Sun", "Gunstar Heroes", "Kirby - Nightmare in Dream Land",
+        "Mario Kart - Super Circuit", "Metroid Fusion", "NiGHTS into Dreams...", "Panzer Dragoon Saga", "Pokemon - Emerald Version",
+        "Pokemon Pinball - Ruby & Sapphire", "Sonic the Hedgehog 2", "Streets of Rage 2", "Super Mario Advance 4", "Tetris",
+        "The Legend of Zelda - The Minish Cap", "Wario Land 4", "Zool",
+    ];
+    let of = [5, 1, 0x32, 6, 1, 6, 3, 7, 4, 0x2b, 1, 7, 3, 2, 0x4b, 4, 13, 1, 10, 1, 6, 0x34, 1, 0];
+    let cores = [("Game-Bub.GBA", "GBA"), ("Retro-Bub.MD", "MD"), ("Retro-Bub.Saturn", "SAT")];
+    let dirs = ["gba", "md", "saturn"];
+    // Each game four times, as a genre or a folder has a tag only with a few games.
+    let copies = 4;
+    let titles: Vec<String> = (0..names.len() * copies).map(|n| match n % copies {
+        0 => names[n / copies].to_string(),
+        copy => format!("{} [{}]", names[n / copies], copy + 1),
+    }).collect();
+    let paths: Vec<String> = titles.iter().enumerate()
+        .map(|(n, title)| format!("roms/{}/{}{title}.bin", dirs[n / copies % 3], folders[n / copies / 2 % 6])).collect();
+    let games: Vec<(&str, u8, &str, u32)> = titles.iter().enumerate().map(|(n, title)| {
+        let i = n / copies;
+        (title.as_str(), (i % 3) as u8, paths[n].as_str(), if i % 5 == 4 { games_index::NO_THUMB } else { (i - i / 5) as u32 })
+    }).collect();
+    let mut index = games_index::build(&cores, &games);
+    if genres {
+        for n in 0..titles.len() {
+            let at = 136 + cores.len() * 40 + n * 80;
+            index[at + 71] = of[n / copies];
+            // Arcade Classics.
+            index[at + 76] = matches!(names[n / copies], "Columns" | "Donkey Kong" | "Tetris") as u8;
+        }
+    }
+    let root = games_card_put(&index, Some(&pictures(20)), &[]);
+    let list = |games: &[usize]| games.iter().map(|&i| paths[i * copies].clone() + "\n").collect::<String>();
+    let write = |name: &str, text: String| fs::write(root.join("games").join(name), text).unwrap();
+    write("lists/Favorites.txt", list(&[2, 8, 11, 12, 17, 21]));
+    write("lists/Kids.txt", list(&[3, 4, 10, 16, 19, 20]));
+    write("lists/To finish.txt", list(&[8, 14]));
+    write("lists/Racing with friends.txt", list(&[7, 11]));
+    write("lists/Later.txt", String::new());
+    write("lists/Mario.txt", "search: mario\n".to_string());
+    write("folders.txt", "+ Top 20\n+ Hidden Gems\n".to_string());
 }
 
 /// GB-390: a card whose index was made before the lists of the consoles' games.
@@ -1395,26 +1517,24 @@ fn games_card_old(n: usize) {
     let titles: Vec<String> = (0..n).map(|i| format!("Game {i}")).collect();
     let games: Vec<(&str, u8, &str, u32)> = titles.iter().map(|t| (t.as_str(), 0, "roms/game.gba", games_index::NO_THUMB)).collect();
     let index = games_index::build_with(&[("Game-Bub.GBA", "GBA")], &games, false);
-    GAMES_CARD.with(|c| *c.borrow_mut() = GamesCard { index: Some(index), thumbs: None, recent: Vec::new(), favorites: Vec::new() });
+    games_card_put(&index, None, &[]);
 }
 
 /// As the firmware's `games::open`: the index and the pictures are opened and the screen is told.
 fn games_open() {
-    let (index, thumbs, recent, favorites) = match std::env::var_os("UI_GAMES_DIR") {
-        Some(dir) => {
-            let dir = PathBuf::from(dir);
-            (fs::read(dir.join(games_index::INDEX)).ok(), fs::read(dir.join(games_index::THUMBS)).ok(), Vec::new(), Vec::new())
-        }
-        None => GAMES_CARD.with(|c| {
-            let c = c.borrow();
-            (c.index.clone(), c.thumbs.clone(), c.recent.clone(), c.favorites.clone())
-        }),
+    let (root, recent) = match std::env::var_os("UI_GAMES_DIR") {
+        Some(dir) => (Path::new(&dir).parent().map(Path::to_path_buf), Vec::new()),
+        None => GAMES_CARD.with(|c| (c.borrow().root.clone(), c.borrow().recent.clone())),
     };
+    let file = |name: &str| root.as_ref().and_then(|root| fs::File::open(root.join(games_index::DIR).join(name)).ok());
     let console = games_screen::with(|s| s.console().map(|c| c.id.clone()));
-    let thumbs = thumbs.and_then(|bytes| games_index::Thumbs::open(Cursor::new(bytes)).ok());
+    let thumbs = file(games_index::THUMBS).and_then(|file| games_index::Thumbs::open(file).ok());
     let size = thumbs.as_ref().map(|t| (t.w, t.h)).unwrap_or((0, 0));
-    let opened = index.and_then(|bytes| games_index::Index::open(Cursor::new(bytes)).ok()).and_then(|mut index| {
-        let (opened, list) = games_screen::open(&mut index, &recent, &favorites, console.as_deref(), size).ok()??;
+    let opened = file(games_index::INDEX).and_then(|file| games_index::Index::open(file).ok()).and_then(|mut index| {
+        let root = root.as_ref()?;
+        games_lists::migrate_favorites(root).unwrap();
+        let favorites = games_screen::favorites(root, &mut index).unwrap();
+        let (opened, list) = games_screen::open(&mut index, &recent, favorites, console.as_deref(), size).ok()??;
         Some((opened, list, index))
     });
     let Some((opened, list, index)) = opened else {
@@ -1431,14 +1551,14 @@ fn games_open() {
     };
     games_screen::with(|s| s.set_index(opened));
     chrome::with(|c| c.set_title(&games_screen::with(|s| s.title())));
-    GAMES_OPEN.with(|o| *o.borrow_mut() = Some((index, list, thumbs)));
+    GAMES_OPEN.with(|o| *o.borrow_mut() = Some((index, list, thumbs, root.unwrap())));
     games_fill();
 }
 
 fn games_fill() {
     GAMES_OPEN.with(|o| {
-        if let Some((index, list, thumbs)) = o.borrow_mut().as_mut() {
-            games_screen::with(|s| games_screen::fill(s, index, list.as_ref(), thumbs.as_mut()));
+        if let Some((index, list, thumbs, root)) = o.borrow_mut().as_mut() {
+            games_screen::with(|s| games_screen::fill(s, root, index, list.as_ref(), thumbs.as_mut()));
             // As the firmware when the worker has answered.
             chrome::with(|c| c.set_title(&games_screen::with(|s| s.title())));
         }
@@ -1953,6 +2073,54 @@ fn setup(h: &Harness, scene: &str) -> bool {
                 _ => {}
             }
         }
+        s if s.starts_with("lists") => {
+            let dark = s.contains("dark");
+            if s.contains("_sky") {
+                h.sky(dark);
+            } else if dark {
+                h.dark();
+            }
+            shell::with(|sh| sh.easy = true);
+            let style = if s.contains("tags") { 1 } else if s.contains("tiles") { 2 } else { 0 };
+            games_screen::with(|g| g.set_style(games_tags::Style::from_setting(style)));
+            games_card_lists(!s.contains("nogenres"));
+            if s == "lists_console" {
+                games_screen::with(|g| g.set_console(Some(games_screen::Console { id: "Game-Bub.GBA".into(), name: "GBA".into() })));
+            }
+            set_screen(ScreenId::Games);
+            let _ = h.render(false);
+            match s.trim_end_matches("_dark") {
+                // The worker has not answered yet.
+                "lists_loading" => {
+                    GAMES_OPEN.with(|o| *o.borrow_mut() = None);
+                    h.keys(&["y"]);
+                }
+                "lists_own" => h.keys(&["y", "right"]),
+                "lists_genre" => h.keys(&["y", "r", "right"]),
+                "lists_folder" => h.keys(&["y", "r", "r"]),
+                "lists_new" => h.keys(&["y", "r", "up"]),
+                "lists_empty" => h.keys(&["y", "right", "right"]),
+                "lists_open" => h.keys(&["y", "right", "a", "down"]),
+                "lists_open_gone" => h.keys(&["y", "right", "a", "down", "x"]),
+                "lists_open_none" => h.keys(&["y", "right", "right", "a"]),
+                "lists_open_search" => h.keys(&["y", "right", "a", "Select", "type MA"]),
+                "lists_find" => h.keys(&["y", "Select"]),
+                "lists_find_ra" => h.keys(&["y", "Select", "type RA"]),
+                "lists_found" => h.keys(&["y", "Select", "type RA", "y"]),
+                "lists_add" | "lists_add_tiles" => h.keys(&["down", "down", "x"]),
+                "lists_add_in" => h.keys(&["down", "down", "down", "x", "right", "a", "right", "a"]),
+                "lists_ideas" => h.keys(&["x", "up", "a"]),
+                "lists_type" => h.keys(&["x", "up", "a", "up", "a"]),
+                "lists_type_name" => h.keys(&["x", "up", "a", "up", "a", "type PLAY"]),
+                "lists_made" => h.keys(&["x", "up", "a", "a"]),
+                "lists_change" => h.keys(&["y", "right", "x"]),
+                "lists_change_delete" => h.keys(&["y", "right", "x", "down"]),
+                "lists_sure" => h.keys(&["y", "right", "x", "down", "a"]),
+                "lists_deleted" => h.keys(&["y", "right", "x", "down", "a", "a"]),
+                "lists_keep" => h.keys(&["Select", "type MAR", "y", "y"]),
+                _ => h.keys(&["y"]),
+            }
+        }
         s if s.starts_with("games") => {
             let dark = s.contains("dark");
             if s.contains("_sky") {
@@ -2430,7 +2598,7 @@ fn setup(h: &Harness, scene: &str) -> bool {
             match s {
                 "tools_scan" | "tools_scan_nocard" => h.keys(&["a"]),
                 "tools_scan_running" | "tools_scan_running_power" | "tools_scan_done" | "tools_scan_error"
-                | "tools_scan_covers" | "tools_scan_done_new" => {
+                | "tools_scan_covers" | "tools_scan_done_new" | "tools_scan_folders" | "tools_folders" | "tools_folders_dark" => {
                     h.keys(&["a", "a"]);
                     tools_screen::with(|screen| {
                         screen.scan_progress(ui::games_scan::Progress {
@@ -2452,6 +2620,10 @@ fn setup(h: &Harness, scene: &str) -> bool {
                             });
                         } else if s == "tools_scan_done_new" {
                             screen.scan_finished(Ok(ui::games_scan::Summary { games: 1294, covers: 842, made: 100, icons: 2 }));
+                        } else if s.contains("folders") {
+                            screen.scan_finished(Ok(ui::games_scan::Summary { games: 1294, covers: 842, made: 100, icons: 2 }));
+                            let names = [("Top 20", 214), ("Hidden Gems", 31), ("Translations", 18), ("mbc1", 9), ("Homebrew", 7), ("Prototypes", 4)];
+                            screen.set_folders(names.iter().map(|&(name, count)| (name.to_string(), count)).collect());
                         } else if s == "tools_scan_error" {
                             screen.scan_finished(Err(ui::games_scan::Error::Memory));
                         }
@@ -2471,6 +2643,12 @@ fn setup(h: &Harness, scene: &str) -> bool {
                 }
                 "tools_battery_b" => h.keys(&["down", "down", "down", "a", "b"]),
                 _ => {}
+            }
+            if s.starts_with("tools_folders") {
+                h.keys(&["a", "a", "right", "a", "right"]);
+                if s.ends_with("_dark") {
+                    h.dark();
+                }
             }
             if s == "tools_scan_running_power" {
                 h.keys(&["Power", "Home", "Select", "a"]);
@@ -2707,7 +2885,7 @@ fn main() {
                 "Power", "Power", "exit", "down", "hold", "up", "b", "right", "left", "a", "hold", "a", "start", "started", "Home", "hold",
                 "clock2", "up", "exit", "a", "start", "fail", "a", "b", "b", "a", "Home",
             ]
-        } else if scene.starts_with("consoles") || scene.starts_with("games") || scene.starts_with("easy") {
+        } else if scene.starts_with("consoles") || scene.starts_with("games") || scene.starts_with("lists") || scene.starts_with("easy") {
             // GB-358: the Easy menu's screens move sideways too: the carousel of consoles, the
             // letters of Games, the menu's own buttons.
             &[
@@ -3004,8 +3182,21 @@ fn main() {
     let exe = std::env::current_exe().unwrap();
     let mut lines = Vec::new();
     let mut failed = Vec::new();
-    for scene in SCENES {
-        let o = Command::new(&exe).args(["--scene", scene]).output().unwrap();
+    // Several at a time, each in its own process; the results in the order of the list.
+    let at_once = std::thread::available_parallelism().map_or(1, |n| n.get().min(10));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done: Vec<std::sync::OnceLock<std::process::Output>> = SCENES.iter().map(|_| Default::default()).collect();
+    std::thread::scope(|threads| {
+        for _ in 0..at_once {
+            threads.spawn(|| loop {
+                let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(scene) = SCENES.get(n) else { break };
+                let _ = done[n].set(Command::new(&exe).args(["--scene", scene]).output().unwrap());
+            });
+        }
+    });
+    for (scene, o) in SCENES.iter().zip(&done) {
+        let o = o.get().unwrap();
         let text = String::from_utf8_lossy(&o.stdout);
         match text.lines().find(|l| l.starts_with("SCENE ")) {
             Some(l) if o.status.success() => {

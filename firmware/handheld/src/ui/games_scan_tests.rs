@@ -87,6 +87,12 @@ fn fixture_matches_python_and_committed_witness() {
     // The fixture includes a stale work directory: cleanup precedes the walk.
     card.scan();
     let actual = card.index();
+    // After a change of the format: the witness is written anew by the script, never by the scan.
+    if std::env::var_os("UPDATE_GOLDEN").is_some() && Path::new(PYTHON).exists() {
+        let witness = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/games_scan_fixture.rbg");
+        fs::write(witness, oracle(&card)).unwrap();
+        return;
+    }
     same(&actual, GOLDEN);
     same(&actual, &oracle(&card));
     assert!(!card.0.join(TMP).exists());
@@ -668,4 +674,27 @@ fn console_pictures_are_the_computers() {
         }
     }
     println!("identical with the computer: {covers} covers, {icons} console pictures");
+}
+
+#[test]
+fn genres_come_from_the_table_and_the_file_of_the_user() {
+    let card = Card::new();
+    for path in ["roms/gb/Unknown.gb", "roms/gb/Tetris.gb", "roms/gb/Pac-Man.gb", "roms/gb/RPG/Unknown.gb"] { card.write(path, []); }
+    let genres = |paths: &[&str]| -> Vec<(u8, bool)> {
+        card.scan();
+        let mut index = Index::open(std::io::Cursor::new(card.index())).unwrap();
+        paths.iter().map(|path| {
+            let at = index.find(path).unwrap().unwrap();
+            let game = index.game(at).unwrap();
+            (game.genres, game.arcade)
+        }).collect()
+    };
+    let paths = ["roms/gb/Unknown.gb", "roms/gb/Tetris.gb", "roms/gb/Pac-Man.gb", "roms/gb/RPG/Unknown.gb"];
+    let plain = genres(&paths);
+    assert_eq!((plain[0], plain[1], plain[2].1, plain[3]), ((0, false), (6, false), true, (0x54, false)));
+    card.write("games/genres.txt", "\u{feff}# mine\r\nTetris (World).gb = Music, Arcade Classics\r\nUnknown = Sports\r\n");
+    assert_eq!(genres(&paths), [(8, false), (15, true), plain[2], (8, false)]);
+    // Without the file, what it said is gone.
+    fs::remove_file(card.0.join("games/genres.txt")).unwrap();
+    assert_eq!(genres(&paths), plain);
 }

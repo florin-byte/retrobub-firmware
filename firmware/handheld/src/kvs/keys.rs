@@ -71,6 +71,9 @@ pub static UI_THEME: KvsKey<i32> = KvsKey::new_with_default("ui-theme", 0);
 /// and Consoles on the main menu, the consoles as pictures).
 pub static MENU_STYLE: KvsKey<i32> = KvsKey::new_with_default("menu-style", 0);
 
+/// GB-435: how the lists of the Games screen look: index into `ui::games_tags::Style::NAMES`.
+pub static LISTS_STYLE: KvsKey<i32> = KvsKey::new_with_default("lists-style", 0);
+
 /// Whether times are shown in 24-hour format.
 pub static TIME_24H: KvsKey<bool> = KvsKey::new_with_default("time-24h", false);
 
@@ -125,6 +128,7 @@ pub fn flush_all() {
     TIME_24H.flush();
     UI_THEME.flush();
     MENU_STYLE.flush();
+    LISTS_STYLE.flush();
     DOCK_USE_BUILTIN_SCREEN.flush();
     DEEP_SLEEP.flush();
     DIM_TIMEOUT.flush();

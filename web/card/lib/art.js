@@ -1,4 +1,4 @@
-import { LIBRETRO, FOLDERS, ART_LAST, ART_REGIONS, SYSTEMS } from './tables.js';
+import { LIBRETRO, ART_LAST, ART_REGIONS, SYSTEMS } from './tables.js';
 import { artName, artKey, titleParts, compare, stem, extension, dirname, basename, join } from './rules.js';
 import { optionalList, checkAbort, text } from './scan.js';
 

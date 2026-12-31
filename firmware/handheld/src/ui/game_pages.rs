@@ -501,7 +501,7 @@ mod tests {
         icon: 10,
         fg: 11,
         fg_highlight: 12,
-        fg_surface: 13,
+        fg_surface: 13, fg_accent: 27,
         logo_face: 14,
         logo_shadow: 15,
         fg_rgba: [16, 0, 0, 255],

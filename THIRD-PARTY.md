@@ -61,6 +61,12 @@ The standard console pictures of the card page (`web/card/icons/*.png`, written 
 `games/consoles/*.rbi`) are from the same collection and commit, copied unchanged, CC BY 4.0; `JAGUAR.png` there is
 the project's own. See `web/card/icons/README.md`; `scripts/rev2/update_console_icons.py` refreshes them.
 
+## Titles and genres of the games
+
+`scripts/rev2/genres.txt` and `web/card/lib/genres.rbn`, which is made from it and is also part of the firmware image: the
+titles are from [libretro-database](https://github.com/libretro/libretro-database) (CC BY-SA 4.0) and
+[Wikidata](https://www.wikidata.org/) (CC0). The two files are CC BY-SA 4.0; see `web/card/lib/GENRES-LICENSE.md`.
+
 ## Not included
 
 No BIOS (Game Boy / Game Boy Color / Game Boy Advance boot ROMs) and no games.

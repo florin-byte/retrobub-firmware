@@ -27,5 +27,8 @@ elif sys.argv[1] == 'index':
     cores = writer.read_cores(card)
     games, skipped = writer.scan_games(card, cores)
     writer.set_titles(games, cores, writer.SERIES)
+    table = writer.read_genres()
+    for game in games:
+        game.genres, game.arcade = writer.game_genres(game.relative, cores[game.core], table)
     print(json.dumps({'index': writer.make_index(games, cores).hex(), 'skipped': skipped,
                       'titles': [g.title for g in games], 'paths': [g.relative for g in games]}))

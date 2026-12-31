@@ -14,7 +14,9 @@ Everything is in the folder `/games` of the card:
 | `thumbs.rbt` | the scanner, web page or script | the box art, one small picture per game that has one |
 | `consoles/<core id>.rbi` | the scanner, web page or script | the picture of a console |
 | `recent.txt` | the firmware | the games played last |
-| `favorites.txt` | the firmware | the games marked with X |
+| `lists/<name>.txt` | the user or the firmware | a list of games; `Favorites.txt` is the favorites ([LISTS.md](LISTS.md)) |
+| `folders.txt` | the scanner, web page or script | the folders that are shown as lists |
+| `favorites.txt` | older firmware | copied once to `lists/Favorites.txt`, then not used |
 
 All numbers are little-endian. Texts are UTF-8, padded with zero bytes to their fixed length, and hold
 only ASCII, U+0020..U+007E (the script drops an accent to its base letter, "Pok√©mon" becomes
@@ -24,7 +26,7 @@ only ASCII, U+0020..U+007E (the script drops an accent to its base letter, "Pok√
 
 Tools, Scan card for games, then A. The console goes through the card with the same rules as the script (which
 core plays a file, discs, titles, the order), writes the list, and the Games screen and the Easy menu use it at
-once. `recent.txt` and `favorites.txt` are not changed. A game keeps the cover it had.
+once. `recent.txt` and the lists are not changed. A game keeps the cover it had.
 
 When the list is in place the same scan makes the pictures that are missing, from PNG files already on the card:
 a cover for every game without one and a picture for every console without one. Where the files go and how long
@@ -33,8 +35,8 @@ covers made so far stay, and the next scan goes on with the rest.
 
 The console has little memory, so the scan has limits. It can handle 3,072 games, because the games are sorted in
 memory; above that it stops with "Too many games for a scan", the list on the card stays as it was, and the setup page
-or the script makes the list instead. A path longer than 255 bytes, or a name that is not UTF-8, is left out. A folder
-under `/cores` without a `core.json` is ignored. And if there is no memory for the picture decoder, the scan ends with
+or the script makes the list instead (up to 8,192 games; above that they stop too and change nothing). A path longer
+than 255 bytes, or a name that is not UTF-8, is left out. A folder under `/cores` without a `core.json` is ignored. And if there is no memory for the picture decoder, the scan ends with
 the list alone.
 
 The memory it uses is taken once at the start and given back at the end; nothing is taken per game or per folder.
@@ -93,9 +95,10 @@ A game record (80 bytes):
     64  4   offset of the game's path in the path pool
     68  2   length of the path in bytes (at most 255)
     70  1   index of its core in the table of cores
-    71  1   flags, 0 for now
+    71  1   genres: low nibble first, high nibble second, 0 for none (see LISTS.md)
     72  4   index of its picture in thumbs.rbt, or 0xFFFFFFFF when it has none
-    76  4   0 (reserved)
+    76  1   bit 0: one of the Arcade Classics (see LISTS.md)
+    77  3   0 (reserved)
 
 A path in the pool is relative to the root of the card, with `/` between folders and no leading `/`
 (`roms/gba/Game (USA).gba`); it is not zero-terminated. Unlike the other texts it is not limited to
@@ -159,19 +162,16 @@ is the game's number in the index, a tab and its path (as in the path pool). The
 reads nor writes it. After the index has been made again the firmware looks each path up: a game
 that has moved gets its new number, one that is no longer in the index is left out.
 
-## `favorites.txt`
-
-Written by the firmware when X is pressed on a game of the Games screen: the same lines as
-`recent.txt`, in the order the games were marked, at most 200. The screen lists them in the order
-of the index (Y), and after A on a console only those of that console. They follow the index when
-it is made again, as the games played last do.
-
 ## Which core plays a file
 
 The script decides it once, when it writes the index. It reads `files.json` of every core under
 `/cores` on the card: the extensions of the file with `"id": 0` and `"user_selected": true` are that
 core's. The two built-in cores are not on the card: "Game-Bub.GB" takes `gb`, `gbc`, "Game-Bub.GBA"
 takes `gba`. When two cores take the same extension (`bin`), the folder decides: the script has a
-table of folder names per console (`sms`, `mastersystem`, `megadrive`, `genesis`, `saturn`, ...) and
+table of folder names per console (`sms`, `mastersystem`, `Mega Drive`, `genesis`, `saturn`, ...) and
 looks at every folder on the way to the file; a file it cannot place is left out and listed at the
 end of the run. For a disc with a `.cue`, only the `.cue` is listed, not the `.bin` files it names.
+
+Genre IDs, title keys and folder rules are specified in [LISTS.md](LISTS.md).
+Use `--folders` to enable new folder lists in `/games/folders.txt`; existing choices are kept.
+Without this option the script leaves that file alone.

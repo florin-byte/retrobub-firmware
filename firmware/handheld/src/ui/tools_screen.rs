@@ -5,9 +5,10 @@
 use core::cell::RefCell;
 use core::fmt::Write;
 
-use super::draw::{Rect, Span, StackStr, FONT12, FONT12B};
+use super::draw::{Pixel, Rect, Span, StackStr, FONT12, FONT12B};
 use super::game_screen::Key;
 use super::list::List;
+use super::games_tags::{Icon, Move, Style, Surface, Tag};
 use super::games_scan::{Error, Progress, Stage, Summary};
 use super::widgets::{self, Colors, Dirty, BTN_A, BTN_B, BTN_HOME, GAP, HINT, LINE, STATUS};
 
@@ -28,6 +29,8 @@ pub enum Page {
     Cart,
     Battery,
     Scan,
+    /// GB-435: after a scan: which of the folders that are new are to be lists.
+    Folders,
 }
 
 /// What the firmware has to do after a button.
@@ -42,6 +45,8 @@ pub enum Action {
     EndCart,
     StartScan,
     CancelScan,
+    /// GB-435: the folders were chosen (`take_folders`).
+    SaveFolders,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -74,6 +79,8 @@ pub struct ToolsScreen {
     scan: ScanState,
     progress: Progress,
     cancel_requested: bool,
+    /// GB-435: the folders the scan has not met before, to choose from.
+    folders: Option<Surface>,
     dirty: Dirty,
 }
 
@@ -90,6 +97,7 @@ impl ToolsScreen {
             scan: ScanState::Ready,
             progress: Progress { folders: 0, games: 0, stage: Stage::Cores, made: 0, total: 0 },
             cancel_requested: false,
+            folders: None,
             dirty: Dirty::new(),
         }
     }
@@ -161,6 +169,60 @@ impl ToolsScreen {
             };
             self.mark_all();
         }
+    }
+
+    /// GB-435: the folders with games that `folders.txt` does not name yet, with their numbers of
+    /// games. The user is asked about them once.
+    pub fn set_folders(&mut self, folders: Vec<(String, u32)>) {
+        if folders.is_empty() || self.page != Page::Scan || !matches!(self.scan, ScanState::Done(_)) {
+            return;
+        }
+        let tags = folders
+            .into_iter()
+            .map(|(name, count)| Tag { name, icon: Icon::Folder, count: Some(count), section: "New folders on the card", checked: false })
+            .collect();
+        let view = self.folders_view();
+        self.folders = Some(Surface::new(tags, 0, Style::Tags, view.w, view.h));
+        self.mark_all();
+    }
+
+    /// What was chosen, for `folders.txt`.
+    pub fn take_folders(&mut self) -> Vec<(String, bool)> {
+        let Some(mut folders) = self.folders.take() else { return Vec::new() };
+        folders.tags_mut().iter_mut().map(|tag| (std::mem::take(&mut tag.name), tag.checked)).collect()
+    }
+
+    fn folders_view(&self) -> Rect {
+        let area = widgets::area(self.screen);
+        let top = area.y + LINE + GAP;
+        Rect::new(area.x, top, area.w, area.bottom() - HINT - GAP - LINE - GAP - top)
+    }
+
+    fn folders_button(&mut self, key: Key, repeat: bool) -> Option<Action> {
+        let folders = self.folders.as_mut()?;
+        let go = match key {
+            Key::Up => Move::Up,
+            Key::Down => Move::Down,
+            Key::Left => Move::Left,
+            Key::Right => Move::Right,
+            Key::A if !repeat => {
+                let at = folders.selected();
+                let tag = &mut folders.tags_mut()[at];
+                tag.checked = !tag.checked;
+                self.mark_all();
+                return None;
+            }
+            // Those without a mark are known from now on, and not asked about again.
+            Key::B if !repeat => {
+                self.open_list();
+                return Some(Action::SaveFolders);
+            }
+            _ => return None,
+        };
+        if folders.go(go) || (!repeat && folders.wrap(go)) {
+            self.mark_all();
+        }
+        None
     }
 
     pub fn set_mounted(&mut self, mounted: bool) {
@@ -240,6 +302,12 @@ impl ToolsScreen {
                 self.mark_all();
                 Some(Action::StartScan)
             }
+            Page::Scan if pressed && !repeat && key == Key::A && self.folders.is_some() => {
+                self.page = Page::Folders;
+                self.mark_all();
+                None
+            }
+            Page::Folders if pressed => self.folders_button(key, repeat),
             Page::Scan if !pressed && key == Key::B => {
                 if self.scanning() {
                     if self.cancel_requested {
@@ -266,6 +334,7 @@ impl ToolsScreen {
         };
         self.page = page;
         self.scan = ScanState::Ready;
+        self.folders = None;
         self.cancel_requested = false;
         // The battery's page starts empty; its values come with the first reading.
         self.battery = Battery::default();
@@ -274,6 +343,7 @@ impl ToolsScreen {
         action
     }
 
+    /// The folders stay until they are taken: leaving their page is what saves them.
     fn open_list(&mut self) {
         self.page = Page::List;
         self.list.reset(TOOLS.len(), Some(0), ROW, self.view().h);
@@ -312,7 +382,7 @@ impl ToolsScreen {
     }
 
     /// Columns `x ..` of screen line `y`, as the screen has them.
-    pub fn paint<P: Copy>(&self, y: i32, x: i32, px: &mut [P], c: &Colors<P>) {
+    pub fn paint<P: Pixel>(&self, y: i32, x: i32, px: &mut [P], c: &Colors<P>) {
         px.fill(c.bg);
         if !self.active || y < STATUS {
             return;
@@ -339,6 +409,20 @@ impl ToolsScreen {
                 self.draw_hint(span, c, &BTN_HOME, "Exit");
             }
             Page::Scan => self.paint_scan(span, c),
+            Page::Folders => {
+                span.text_middle(&FONT12B, area.x, area.w, area.y, "Show these folders as lists?", c.fg, area);
+                if let Some(folders) = &self.folders {
+                    let view = self.folders_view();
+                    folders.paint(span, c, view, None);
+                    let mut text = StackStr::<24>::new();
+                    if let Some(count) = folders.current().and_then(|t| t.count) {
+                        let _ = write!(text, "{count} games");
+                    }
+                    span.text_middle(&FONT12, area.x, area.w, view.bottom() + GAP, text.as_str(), c.text_secondary, area);
+                    let label = if folders.current().is_some_and(|t| t.checked) { "No" } else { "Yes" };
+                    widgets::hints(span, c, self.screen, &[(&BTN_B, "Done"), (&BTN_A, label)]);
+                }
+            }
             Page::Cart => {
                 self.draw_text(
                     span,
@@ -407,6 +491,7 @@ impl ToolsScreen {
                 ScanState::Ready => self.draw_text(span, c, &[
                     "Build the Games list on this card.",
                     "Covers are kept; new ones come from PNG.",
+                    "Up to 3072 games; more: use the card page.",
                 ]),
                 ScanState::Running if self.progress.stage == Stage::Icons => {
                     self.draw_text(span, c, &["Making console pictures..."]);
@@ -424,12 +509,21 @@ impl ToolsScreen {
                     let _ = write!(first, "Done. {} games.", summary.games);
                     let _ = write!(second, "{} with covers.", summary.covers);
                     let mut third = StackStr::<64>::new();
+                    let mut fourth = StackStr::<64>::new();
+                    let mut lines = [first.as_str(), second.as_str(), "", ""];
+                    let mut n = 2;
                     if summary.made > 0 || summary.icons > 0 {
                         let _ = write!(third, "New: {} covers, {} console pictures.", summary.made, summary.icons);
-                        self.draw_text(span, c, &[first.as_str(), second.as_str(), third.as_str()]);
-                    } else {
-                        self.draw_text(span, c, &[first.as_str(), second.as_str()]);
+                        lines[n] = third.as_str();
+                        n += 1;
                     }
+                    if let Some(folders) = &self.folders {
+                        let count = folders.tags().len();
+                        let _ = write!(fourth, "{count} new folder{} can be shown as lists.", if count == 1 { "" } else { "s" });
+                        lines[n] = fourth.as_str();
+                        n += 1;
+                    }
+                    self.draw_text(span, c, &lines[..n]);
                 }
                 ScanState::Failed(error) => {
                     let lines: &[&str] = match error {
@@ -448,6 +542,8 @@ impl ToolsScreen {
         }
         if self.scan == ScanState::Ready && self.mounted {
             widgets::hints(span, c, self.screen, &[(&BTN_B, "Back"), (&BTN_A, "Start")]);
+        } else if self.folders.is_some() {
+            widgets::hints(span, c, self.screen, &[(&BTN_B, "Later"), (&BTN_A, "Choose")]);
         } else {
             // From the pictures on, the list is in place: B only stops, what is made stays.
             let label = match (self.scanning(), self.progress.stage) {
@@ -594,7 +690,7 @@ mod tests {
     fn every_line_can_be_drawn() {
         let colors = Colors {
             bg: 0u8, surface: 1, surface_alt: 2, highlight: 3, border: 4, border_dim: 5, text: 6,
-            text_dim: 7, text_secondary: 8, icon: 9, fg: 10, fg_highlight: 11, fg_surface: 12,
+            text_dim: 7, text_secondary: 8, icon: 9, fg: 10, fg_highlight: 11, fg_surface: 12, fg_accent: 27,
             logo_face: 13, logo_shadow: 14, fg_rgba: [15, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
             border_rgb: [23, 0, 0], surface_rgb: [24, 0, 0], track_rgb: [25, 0, 0], level_rgb: [26, 0, 0],
         };

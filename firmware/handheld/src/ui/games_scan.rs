@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 #[path = "games_scan_unicode.rs"]
-mod unicode;
+pub(super) mod unicode;
 #[path = "games_art.rs"]
 mod art;
 
@@ -1269,14 +1269,24 @@ fn append_name(out: &mut [u8], mut len: usize, tail: &str) -> Result<usize> {
 
 /// Whether a folder's name says its files belong to this core (a 40-byte core entry).
 fn folder_core(core: &[u8], folder: &str) -> bool {
-    let known = tag_folders(text(&core[32..40]));
-    if known.is_empty() {
-        // A core without folder names of its own: the folder named as the last part of its id.
-        return text(&core[..32]).rsplit('.').next().is_some_and(|last| last.eq_ignore_ascii_case(folder));
-    }
-    known.iter().any(|f| f.eq_ignore_ascii_case(folder))
+    is_core_folder(folder, text(&core[32..40]), text(&core[..32]))
 }
 
+/// Whether a folder with this name is the console's: "Mega Drive" is "megadrive".
+pub(super) fn is_core_folder(name: &str, tag: &str, core_id: &str) -> bool {
+    fn word(text: &str) -> impl Iterator<Item = u8> + '_ {
+        text.bytes().filter(u8::is_ascii_alphanumeric).map(|b| b.to_ascii_lowercase())
+    }
+    if word(name).next().is_none() { return false; }
+    let known = tag_folders(tag);
+    if known.is_empty() {
+        // A core without folder names of its own: the folder named as the last part of its id.
+        return word(core_id.rsplit('.').next().unwrap_or("")).eq(word(name));
+    }
+    known.iter().any(|f| f.bytes().eq(word(name)))
+}
+
+/// The folders of a console, by its tag: letters and digits only.
 fn tag_folders(tag: &str) -> &'static [&'static str] {
     match tag {
         "GB" => &["gb", "gameboy"],
@@ -1287,11 +1297,29 @@ fn tag_folders(tag: &str) -> &'static [&'static str] {
         "MD" => &["md", "megadrive", "genesis"],
         "SAT" => &["saturn"],
         "JAG" => &["jaguar"],
-        "SNES" => &["snes"],
-        "NES" => &["nes"],
+        "SNES" => &["snes", "supernintendo", "superfamicom"],
+        "NES" => &["nes", "famicom"],
         "LYNX" => &["lynx"],
         "PSX" => &["psx", "ps1", "playstation"],
         "DC" => &["dreamcast", "dc"],
+        "MEGA" => &["megadrive", "md", "genesis"],
+        "N64" => &["n64", "nintendo64"],
+        "2600" => &["2600", "atari2600", "a2600", "vcs"],
+        "3DO" => &["3do"],
+        "COLE" => &["colecovision", "coleco"],
+        "WOND" => &["wonderswan", "wonderswancolor", "ws", "wsc"],
+        "NGPC" => &["ngpc", "ngp", "neogeopocket", "neogeopocketcolor"],
+        "PCEN" => &["pcengine", "pcenginecd", "pce", "pcecd", "turbografx", "turbografx16", "tg16", "turbografxcd"],
+        "NEOG" => &["neogeo", "neogeoaes", "neogeomvs"],
+        "CPS1" => &["cps1", "cps15"],
+        "CPS2" => &["cps2"],
+        "MINI" => &["minimig", "minimig040", "amiga"],
+        "APPL" => &["appleiigs", "apple2gs"],
+        "MACL" => &["maclc", "mac", "macintosh"],
+        "SEGA" => &["segasys1", "segasystem1"],
+        "TAIT" => &["taitoasuka", "taito"],
+        "PICO" => &["pico8"],
+        "SG10" => &["sg1000"],
         _ => &[],
     }
 }
@@ -1720,6 +1748,13 @@ impl<'a> Cached<'a> {
         Ok(())
     }
 
+    fn genre_at(&mut self, entry: &Entry) -> Result<u64> {
+        let mut sizes = [0; 4];
+        self.read(entry.offset as u64, &mut sizes)?;
+        Ok(entry.offset as u64 + 8 + u16::from_le_bytes([sizes[0], sizes[1]]) as u64
+            + u16::from_le_bytes([sizes[2], sizes[3]]) as u64)
+    }
+
     fn path(&mut self, entry: &Entry, raw: bool, out: &mut [u8]) -> Result<usize> {
         let mut header = [0; 8];
         self.read(entry.offset as u64, &mut header)?;
@@ -1792,12 +1827,27 @@ fn hidden_disc(
     Ok(false)
 }
 
+/// The user's own genres. The file is closed again before the walk opens any.
+#[inline(never)]
+fn own_genres(root: &Path) -> Result<super::games_genres::Own> {
+    let mut own = super::games_genres::Own::default();
+    if exists(root, "games/genres.txt")? {
+        let mut lines = super::games_lists::Lines::new(open(root, "games/genres.txt")?);
+        let mut count = 0;
+        while let Some(line) = lines.next()? {
+            if let Some(text) = line.text() { own.line(&mut count, text); }
+        }
+    }
+    Ok(own)
+}
+
 /// DFS stores only each parent's ordinal and cue range. Reopen parents on ascent, never recurse.
 #[inline(never)]
 fn walk<F: FnMut(Progress)>(
     root: &Path, entries: &mut [Entry], cores: &[u8], extensions: &Extensions,
     io: &mut [u8], scratch: &mut [u8], status: &mut Status<F>,
 ) -> Result<()> {
+    let own = own_genres(root)?;
     let mut pool = Buffered::new(create(root, "games/scan.tmp/pool")?, io);
     let (path, rest) = scratch.split_at_mut(1024);
     let (stack, rest) = rest.split_at_mut(64 * 12);
@@ -1897,6 +1947,8 @@ fn walk<F: FnMut(Progress)>(
             pool.push(&NONE.to_le_bytes())?;
             pool.push(full.as_bytes())?;
             pool.push(&normalized[..n])?;
+            let info = &cores[core as usize * 40..core as usize * 40 + 40];
+            pool.push(&super::games_genres::genres_of(full, text(&info[32..36]), text(&info[..32]), &own))?;
             status.value.games += 1;
         }
     }
@@ -2138,25 +2190,21 @@ fn preserve_covers<F: FnMut(Progress)>(
 fn preserve_covers_strict<F: FnMut(Progress)>(
     root: &Path, entries: &mut [Entry], cores: &[u8], work: &mut [u8], status: &mut Status<F>,
 ) -> Result<()> {
-    if !exists(root, "games/thumbs.rbt")? || !exists(root, "games/index.rbg")? {
+    if !exists(root, "games/index.rbg")? {
         return Ok(());
     }
     let mut pool_file = open_update(root, "games/scan.tmp/pool")?;
     let (buffer, scratch) = work.split_at_mut(4096);
     let mut pool = Cached::new(&mut pool_file, buffer);
     sort(entries, cores, SortMode::Path, &mut pool, scratch, status)?;
-    let mut pictures = [0; 12];
-    {
+    let pictures = if exists(root, "games/thumbs.rbt")? {
         let mut thumbs = open(root, "games/thumbs.rbt")?;
-        if thumbs.metadata()?.len() < 16 {
-            return Err(Error::Invalid);
-        }
-        thumbs.read_exact(&mut pictures)?;
-    }
-    if &pictures[..4] != b"RBT1" {
-        return Err(Error::Invalid);
-    }
-    let pictures = get32(&pictures, 8);
+        let mut header = [0; 12];
+        if thumbs.metadata()?.len() >= 16 {
+            thumbs.read_exact(&mut header)?;
+            if &header[..4] == b"RBT1" { get32(&header, 8) } else { 0 }
+        } else { 0 }
+    } else { 0 };
     let mut old = open(root, "games/index.rbg")?;
     if old.metadata()?.len() < 24 {
         return Err(Error::Invalid);
@@ -2279,6 +2327,10 @@ fn write_index<F: FnMut(Progress)>(
         put32(&mut game, 64, path_offset);
         put16(&mut game, 68, entry.reserved as u16);
         game[70] = entry.core;
+        let at = pool.genre_at(entry)?;
+        let mut genres = [0; 2];
+        pool.read(at, &mut genres)?;
+        [game[71], game[76]] = genres;
         pool.read(entry.offset as u64 + 4, &mut game[72..76])?;
         covers += u32::from(get32(&game, 72) != NONE);
         path_offset += entry.reserved as u32;

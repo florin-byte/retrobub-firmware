@@ -2,3 +2,4 @@
 import './card.test.js';
 import './review.test.js';
 import './version.test.js';
+import './genres.test.js';

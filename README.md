@@ -8,10 +8,117 @@ Color and Game Boy Advance) with my fixes, so you can build all of it. It is not
 
 ### 👉 <https://florin-byte.github.io/retrobub-firmware/web/card/>
 
-This page makes the Games list, the covers and the console pictures for the Easy menu, from the games you already
+This page makes the Games list, the genres, the covers and the console pictures for the Easy menu, from the games you already
 have on your SD card. Open it in Chrome or Edge on a computer, every time you add games. It is explained below.
 
 The firmware files are in the [releases](../../releases).
+
+## Update v0.9.0 (31 Dec 2026)
+
+### Lists in the Games screen
+
+The Easy menu (Settings, Menu, Easy) has a Games screen with every game on your card in one list. With a few hundred games that list gets long, so now you can split it into smaller ones. In Games, press **Y**:
+
+![The lists over the games](docs/rev2/img/lists-covers.png)
+
+Here you have three kinds of lists: the ones you make, the genres and your folders. You pick one with the arrows, press A and you see only those games. B brings you back.
+
+### Your own lists
+
+Press **X** on a game and the console asks in which list you want it. Pick a list, or New list to make one. The console suggests a few names, like Kids, To finish or With friends, so most of the time you do not have to type. A game can be in more than one list.
+
+![Adding a game to a list, and the list Kids](docs/rev2/img/lists-add.png)
+
+In a list, X takes the game out. On the lists screen, X on a list of yours lets you rename or delete it. If you delete a list, the games stay on the card, only the list goes away.
+
+The favorites you already have are in the list Favorites. You do not have to do anything for that.
+
+You can also keep a search as a list. Press Select, type for example MARIO, press Y to see the results and Y again to save them. When you add another Mario game and make the games list again, it is in that list too.
+
+### Genres
+
+Platformer, RPG, Racing, Puzzle and so on. You do not have to sort anything: the console knows about 28,000 game titles, for many consoles, and puts your games in the right genre by their names. It does not need internet for this. Old arcade games and collections like Namco Museum are also under Arcade Classics.
+
+![A genre, and a folder](docs/rev2/img/lists-genres.png)
+
+What the console does not know goes under Other. On my card, 26 of 1,300 games are there. A genre shows up when you have at least three games of it.
+
+It will be wrong sometimes. You can correct it with a text file on the card, `games/genres.txt`, with one game on each line:
+
+    Namco Museum = Arcade Classics
+    Drill Dozer = Action, Puzzle
+
+Then make the games list again and the game moves.
+
+### Your folders
+
+If you keep your games in folders, like `roms/gba/Top 20` or `roms/snes/Hidden Gems`, these folders can be lists too. When you scan the card and the console finds new folders like these, it asks you which ones you want to see:
+
+![The new folders after a scan](docs/rev2/img/scan-folders.png)
+
+If you have the same folder for more consoles, for example Top 20 for GBA and Top 20 for SNES, you get one list with all of them.
+
+### Lists for one console
+
+If you open the games of one console from the Consoles screen and press Y there, the lists have only the games of that console. So Racing can be all the racing games you have, or only the ones for Game Boy Advance.
+
+### Choose how the lists look
+
+In Settings, General, Lists there are three looks: Covers, Tags and Tiles.
+
+| Covers | Tags | Tiles |
+| --- | --- | --- |
+| ![Covers](docs/rev2/img/lists-covers.png) | ![Tags](docs/rev2/img/lists-tags.png) | ![Tiles](docs/rev2/img/lists-tiles.png) |
+
+### After you update, make the games list again
+
+The genres and the folders are saved together with the list of games, so the old list does not have them. You have to make it again once. There are two ways, the same as before.
+
+On the console: Tools, Scan card for games.
+
+On a computer: the Easy menu setup page, in Chrome or Edge.
+
+#### 👉 <https://florin-byte.github.io/retrobub-firmware/web/card/>
+
+Here they are side by side:
+
+| | Scan on the console | Setup page |
+| --- | --- | --- |
+| **What you need** | nothing else | a computer with Chrome or Edge, and the card in it |
+| **Internet** | no | yes |
+| **Genres and folders** | yes | yes, the same |
+| **Covers** | from PNG pictures you put on the card | downloaded for you, or your own pictures |
+| **Pictures of the consoles** | from PNG pictures you put on the card | the standard ones, or your own |
+| **How many games** | up to 3,072 | up to 8,192 |
+
+The first time, or when you added many games, use the page, because it downloads the covers. When you copied a few games and want to see them right away, use the scan. You can use both on the same card. The scan keeps the covers from the page, and your games, saves and lists are not changed.
+
+### Making a list on a computer
+
+A list is a simple text file on the card, in the folder `games/lists`. The name of the file is the name of the list, for example `games/lists/Kids.txt`. Write one game on each line:
+
+    Tetris (World).gb
+    roms/gba/Advance Wars (USA).gba
+    roms/snes/Puzzle/
+    search: mario
+
+The first line is the name of a game, the second is a game with its folder, the third is a whole folder and the last one is a search. You can have up to 24 lists, with up to 500 lines in each. [docs/rev2/LISTS.md](docs/rev2/LISTS.md) has all the details.
+
+### How to install
+
+On rev4, copy `retrobub-firmware-rev4.uf2` to the console in DFU mode, the same way as with Eli's updates. On rev2, use `retrobub-firmware-rev2-espflash.zip` and follow the README inside it; take the full backup it describes first. If the folder `system` on your card has `boot.bit.hs`, `gameboy.bit.hs` or `gba.bit.hs` from an older package, move them away, because the console uses them instead of the ones in the firmware.
+
+If you come from v0.7.0 or older, use the setup page once and choose your board in step 3, because the pictures of the consoles are on the card since v0.8.0.
+
+Boot, Game Boy, Game Boy Color, Game Boy Advance and the Dual Core Link files are the same as in v0.5.0. If you have them, keep them.
+
+### What I tested
+
+I use the rev2 firmware on my console, with my 1,300 games. I do not have a rev4, so the rev4 file is built from the same source but I have not run it. The rev4 has a bigger screen, so more lists fit on it at once. If you try it, tell me how it goes.
+
+### Credits
+
+The titles of the games come from [libretro-database](https://github.com/libretro/libretro-database) (CC BY-SA 4.0) and [Wikidata](https://www.wikidata.org/) (CC0). Most of the genres were made for this firmware with the help of an AI model, title by title, so tell me if you find wrong ones. The standard console pictures are from [KyleBing/retro-game-console-icons](https://github.com/KyleBing/retro-game-console-icons) (CC BY 4.0). Thanks to Eli Lipsitz, to ModRetro for the open Chromatic link protocol, and to the contributors credited in THIRD-PARTY.md. No games, BIOS or saves are included.
 
 ## Update v0.8.0 (30 Dec 2026)
 
@@ -21,7 +128,7 @@ The Easy menu is the simple way to use the console. You turn it on in Settings, 
 
 ![The first screen of the Easy menu](docs/rev2/img/easy-menu.png)
 
-**Games** is one list with every game on your card, whatever console it is for. Each game has its cover on the right and the short name of its console next to the title. You press A on a game and it starts. L and R jump to the next letter, Select opens the search, X marks a favorite and Y shows only the favorites.
+**Games** is one list with every game on your card, whatever console it is for. Each game has its cover on the right and the short name of its console next to the title. You press A on a game and it starts. L and R jump to the next letter, Select opens the search. X puts the game in a list and Y shows your lists (in v0.8.0 these two were only for the favorites).
 
 ![The Games screen](docs/rev2/img/easy-games.png)
 

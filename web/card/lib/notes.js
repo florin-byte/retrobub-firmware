@@ -1,6 +1,7 @@
 import { compare } from './rules.js';
 
 const kinds = {
+  'list-unmatched': count => `${count} list lines found no game`,
   'disc-data': count => `${count} disc files are part of a game named by a .cue — normal`,
   'cover-absent': count => `${count} games have no cover with their title in the cover library`,
   'download-failed': count => `${count} games could not download a cover because of network or limits`,

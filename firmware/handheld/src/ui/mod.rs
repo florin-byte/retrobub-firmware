@@ -17,11 +17,16 @@ pub mod console_art;
 pub mod cores_screen;
 pub mod games_index;
 pub mod games_scan;
-pub(crate) use state::scan_games;
+pub(crate) use state::{save_folders, scan_games};
 
 pub static SCAN_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static SCAN_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub mod games_keys;
+pub mod games_lists;
+pub mod games_genres;
+pub mod games_panels;
 pub mod games_screen;
+pub mod games_tags;
 pub mod info_screen;
 pub mod main_menu_screen;
 pub mod settings_screen;
@@ -34,7 +39,7 @@ pub mod settings_panel;
 mod screenshot;
 mod state;
 pub(crate) use state::cores_picture_read;
-pub(crate) use state::{games_worker_close, games_worker_favorite, games_worker_open, games_worker_read, games_worker_run};
+pub(crate) use state::{games_worker_close, games_worker_open, games_worker_read, games_worker_run};
 
 use buttons::ButtonEvent;
 use route::Pad;
@@ -121,7 +126,7 @@ pub enum Message {
     GamesLoaded(u32, games_screen::Loaded),
     GamesRunFailed,
     ScanProgress(games_scan::Progress),
-    ScanFinished(Result<games_scan::Summary, games_scan::Error>),
+    ScanFinished(Result<games_scan::Summary, games_scan::Error>, Vec<(String, u32)>),
     /// Core info listing
     CoreList(Vec<crate::core::CoreListEntry>),
     /// Open core file selection screen
@@ -640,11 +645,14 @@ impl UI {
                 tools_screen::with(|s| s.scan_progress(progress));
                 self.reset_idle_timer();
             }
-            Message::ScanFinished(result) => {
+            Message::ScanFinished(result, folders) => {
                 self.reset_idle_timer();
                 SCAN_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
                 cores_screen::with(|s| s.invalidate_index());
-                tools_screen::with(|s| s.scan_finished(result));
+                tools_screen::with(|s| {
+                    s.scan_finished(result);
+                    s.set_folders(folders);
+                });
             }
             Message::ConsolePicture { index, turn, px, size, games } => {
                 cores_screen::with(|s| {
