@@ -18,6 +18,7 @@ pub(crate) use games::{worker_close as games_worker_close, worker_open as games_
 pub(crate) use cores::carry_out as carry_out_cores;
 pub(crate) use cores::picture_fill as cores_picture_fill;
 pub(crate) use cores::picture_read as cores_picture_read;
+pub(crate) use cores::games_count as cores_games_count;
 pub(crate) use game::carry_out as carry_out_game;
 pub(crate) use settings::carry_out as carry_out_settings;
 pub(crate) use tools::{battery as tools_battery, carry_out as carry_out_tools, carry_out_info};

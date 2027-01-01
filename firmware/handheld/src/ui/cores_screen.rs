@@ -158,6 +158,36 @@ pub struct WantedPicture {
     pub zoom: usize,
     pub turn: u32,
     pub px: Vec<u16>,
+    /// Which of the places it is: one console may be read into two, whole and smaller.
+    place: usize,
+    reply: Reply,
+}
+
+/// What the worker found for a console: the place with the picture, and its size if there is one.
+#[derive(Debug)]
+struct Answer {
+    place: usize,
+    turn: u32,
+    px: Vec<u16>,
+    size: Option<(usize, usize)>,
+}
+
+/// Where the worker leaves its answers, one for each place. GB-436: not in the message that says
+/// one came, so that a frame being drawn can still take it. Made once, with the places for the
+/// pictures, and given back with them: an answer nobody waits for goes with it.
+type Reply = std::sync::Arc<std::sync::Mutex<[Option<Answer>; 3]>>;
+
+impl WantedPicture {
+    /// The worker's side: `size` of what was read into the place, or none when the card has no
+    /// picture for the console. The screen is told by a message afterwards.
+    pub fn answer(self, size: Option<(usize, usize)>) {
+        let answer = Answer { place: self.place, turn: self.turn, px: self.px, size };
+        let mut answers = self.reply.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // There is room: an answer brings a place, and there are three.
+        if let Some(room) = answers.iter_mut().find(|a| a.is_none()) {
+            *room = Some(answer);
+        }
+    }
 }
 
 /// Counts the times the pictures were given back: an answer from before is dropped, by the worker
@@ -229,8 +259,9 @@ pub struct CoresScreen {
     games: Vec<Option<u32>>,
     /// The cores whose number of games came from the card: the index is not read again for them.
     counted: Vec<bool>,
-    /// The core whose picture was asked for and has not come yet.
-    asked: Option<usize>,
+    /// The worker is looking for the number of games of a console.
+    counting: bool,
+    reply: Option<Reply>,
 }
 
 impl CoresScreen {
@@ -262,7 +293,8 @@ impl CoresScreen {
             forward: true,
             games: Vec::new(),
             counted: Vec::new(),
-            asked: None,
+            counting: false,
+            reply: None,
         }
     }
 
@@ -304,6 +336,11 @@ impl CoresScreen {
         (current, ready(current, true) | ready((current + 1) % count, false) << 1 | ready((current + count - 1) % count, false) << 2)
     }
 
+    #[cfg(test)]
+    pub fn places(&self) -> String {
+        self.pictures.iter().map(|s| format!("[{:?} {}x{} zoom {} big {} {}]", s.index, s.w, s.h, s.zoom, s.big, if s.px.is_some() { "here" } else { "read" })).collect()
+    }
+
     /// How many places for pictures are held (for the memory notes of a test firmware).
     pub fn pictures_held(&self) -> usize {
         self.pictures.len()
@@ -311,9 +348,10 @@ impl CoresScreen {
 
     /// Gives the memory of the pictures back. What the worker is reading is dropped when it comes.
     pub fn release_pictures(&mut self) {
-        if !self.pictures.is_empty() || self.asked.is_some() || self.no_room {
+        self.counting = false;
+        if !self.pictures.is_empty() || self.no_room {
             self.pictures = Vec::new();
-            self.asked = None;
+            self.reply = None;
             self.no_room = false;
             self.last = None;
             self.turn = PICTURE_TURN.fetch_add(1, core::sync::atomic::Ordering::AcqRel) + 1;
@@ -343,6 +381,7 @@ impl CoresScreen {
         }
         self.no_room = places.is_empty();
         self.pictures = if places.is_empty() { Vec::new() } else { places };
+        self.reply = (!self.pictures.is_empty()).then(Reply::default);
         self.turn = PICTURE_TURN.load(core::sync::atomic::Ordering::Acquire);
     }
 
@@ -390,7 +429,7 @@ impl CoresScreen {
     }
 
     /// The picture to be looked for on the card, with the place it is read into: of the selected
-    /// console, then of its neighbors, one at a time.
+    /// console, then of its neighbors. Asked again until there is none: each has its own place.
     pub fn wanted_picture(&mut self) -> Option<WantedPicture> {
         if !self.pictures_shown() || self.leaving {
             self.release_pictures();
@@ -401,7 +440,7 @@ impl CoresScreen {
             (self.no_room, self.last) = (false, self.core_list.current());
         }
         self.take_pictures();
-        if self.asked.is_some() || self.pictures.is_empty() {
+        if self.pictures.is_empty() {
             return None;
         }
         let (current, count) = (self.core_list.current(), self.cores.len());
@@ -412,6 +451,7 @@ impl CoresScreen {
         }
         self.last = current;
         self.tidy_pictures();
+        let reply = self.reply.get_or_insert_default().clone();
         let scale = self.scale();
         // Without the large place the selected console is held as its neighbors are.
         let whole = scale == 1 || self.pictures.iter().any(|slot| slot.big);
@@ -428,25 +468,52 @@ impl CoresScreen {
             let free = free.or_else(|| {
                 selected.then(|| self.pictures.iter().position(|slot| slot.index != Some(index) && fits(slot))).flatten()
             });
-            let Some(slot) = free.map(|at| &mut self.pictures[at]) else {
+            let Some(place) = free else {
                 continue;
             };
+            let slot = &mut self.pictures[place];
             let zoom = if selected && whole { 1 } else { scale };
             (slot.index, slot.w, slot.h, slot.zoom) = (Some(index), 0, 0, zoom);
-            self.asked = Some(index);
-            return Some(WantedPicture { index, zoom: zoom as usize, turn: self.turn, px: slot.px.take()? });
+            return Some(WantedPicture { index, zoom: zoom as usize, turn: self.turn, px: slot.px.take()?, place, reply });
         }
         None
     }
 
+    /// The lines of the pictures, end exclusive.
+    fn picture_lines(&self) -> (i32, i32) {
+        let top = self.plate().y + 9;
+        (top, top + console_art::H * self.scale())
+    }
+
+    /// The lines a frame draws last, end exclusive, while a picture is being read: at a step along
+    /// the row that takes less than the rest of the frame, so the picture is in the same frame.
+    /// With a button held there is no time for a second one before the next step.
+    pub fn late_lines(&self) -> Option<(i32, i32)> {
+        (self.pictures_shown() && !self.cores.is_empty() && self.pictures.iter().any(|slot| slot.px.is_none())).then(|| self.picture_lines())
+    }
+
+    /// Take the worker's answers, if any came. The lines of the pictures are to be drawn again,
+    /// unless the frame being drawn has them still `ahead`.
+    pub fn take_answer(&mut self, ahead: bool) {
+        let Some(reply) = self.reply.clone() else { return };
+        let answers = core::mem::take(&mut *reply.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        let dirty = self.dirty;
+        for Answer { place, turn, px, size } in answers.into_iter().flatten() {
+            self.set_picture(place, turn, px, size);
+        }
+        if ahead {
+            self.dirty = dirty;
+        }
+    }
+
     /// The worker's answer: the place with what was read into it, and the size of that, or none
     /// when the card has no picture for the console.
-    pub fn set_picture(&mut self, index: usize, turn: u32, px: Vec<u16>, size: Option<(usize, usize)>) {
+    fn set_picture(&mut self, place: usize, turn: u32, px: Vec<u16>, size: Option<(usize, usize)>) {
         // The pictures were given back meanwhile: this memory goes too.
         if turn != self.turn {
             return;
         }
-        let Some(slot) = self.pictures.iter_mut().find(|slot| slot.index == Some(index) && slot.px.is_none()) else {
+        let Some(slot) = self.pictures.get_mut(place).filter(|slot| slot.px.is_none()) else {
             return;
         };
         (slot.w, slot.h) = match size {
@@ -454,12 +521,11 @@ impl CoresScreen {
             _ => (0, 0),
         };
         slot.px = Some(px);
-        self.asked = None;
         self.tidy_pictures();
         // Only the lines of the pictures: a whole frame takes about 40 ms on the console, and
         // the pictures of a step would cost as much as the step itself.
-        let top = self.plate().y + 9;
-        self.mark(top, top + console_art::H * self.scale());
+        let (top, bottom) = self.picture_lines();
+        self.mark(top, bottom);
     }
 
     /// For the tools that draw the screens: other pixels for the picture of a console that has one.
@@ -474,9 +540,15 @@ impl CoresScreen {
         }
     }
 
-    /// Whether the number of games of the core at `index` was already asked for.
-    pub fn games_asked(&self, index: usize) -> bool {
-        self.counted.get(index).copied().unwrap_or(false)
+    /// The console whose number of games is to be looked for, and the turn: one at a time, each
+    /// once, and only while no picture is being read, so that no picture waits for the index.
+    pub fn wanted_games(&mut self) -> Option<(usize, u32)> {
+        if !self.pictures_shown() || self.leaving || self.counting || self.pictures.iter().any(|slot| slot.px.is_none()) {
+            return None;
+        }
+        let index = self.shown().into_iter().flatten().find(|&index| self.counted.get(index) == Some(&false))?;
+        self.counting = true;
+        Some((index, self.turn))
     }
 
     /// The card index was replaced: discard cached counts and request the selected picture again.
@@ -489,6 +561,7 @@ impl CoresScreen {
 
     /// GB-408: how many games the card's index lists for the core at `index`.
     pub fn set_games(&mut self, index: usize, games: Option<u32>) {
+        self.counting = false;
         if let Some(counted) = self.counted.get_mut(index) {
             *counted = true;
         }
@@ -1396,7 +1469,8 @@ mod tests {
             wanted.px.extend([0x8000 | wanted.index as u16; 8]);
             (4, 2)
         });
-        s.set_picture(wanted.index, wanted.turn, wanted.px, size);
+        wanted.answer(size);
+        s.take_answer(false);
     }
 
     #[test]
@@ -1405,14 +1479,25 @@ mod tests {
         let mut s = open(1);
         s.set_easy(true);
         s.set_cores(cores(8), 0);
-        // The selected console first, then the next and the previous, one at a time.
+        // The selected console first, then the next and the previous, each into its own place; there
+        // is no fourth. The number of games waits until all have come, in whatever order.
+        let mut asked = Vec::new();
         for index in [0, 1, 7] {
             let wanted = s.wanted_picture().unwrap();
             assert_eq!((wanted.index, wanted.zoom, wanted.px.capacity()), (index, 1, 96 * 64));
-            assert!(s.wanted_picture().is_none());
-            answer(&mut s, wanted);
+            asked.push(wanted);
         }
-        assert!(s.wanted_picture().is_none());
+        for at in [1, 1, 0] {
+            assert!(s.wanted_picture().is_none() && s.wanted_games().is_none() && s.late_lines().is_some());
+            answer(&mut s, asked.remove(at));
+        }
+        assert!(s.wanted_picture().is_none() && s.late_lines().is_none());
+        for index in [0, 1, 7] {
+            assert_eq!(s.wanted_games().map(|w| w.0), Some(index));
+            assert!(s.wanted_games().is_none());
+            s.set_games(index, None);
+        }
+        assert!(s.wanted_games().is_none());
         assert!(s.pictures.iter().any(|slot| slot.index == Some(7) && slot.w == 0));
         let places: Vec<_> = s.pictures.iter().map(|slot| slot.px.as_ref().unwrap().as_ptr()).collect();
         // Steps along the row: the new console is already here, its new neighbor is read into the

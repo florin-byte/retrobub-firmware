@@ -72,7 +72,9 @@ pub enum Message {
     /// Fetch the list of cores
     FetchCoreList,
     /// GB-355: read the picture the card has for a console (its place in the list, the core's id)
-    ConsolePicture { wanted: crate::ui::cores_screen::WantedPicture, id: arrayvec::ArrayString<32>, count: bool },
+    ConsolePicture(crate::ui::cores_screen::WantedPicture, arrayvec::ArrayString<32>),
+    /// GB-408: how many games the index has for a console (its place in the list, the turn, the id)
+    ConsoleGames(usize, u32, arrayvec::ArrayString<32>),
     /// Start running a core (ID)
     RunCore(String),
     /// GB-368: the Games screen's card: open the index, read what the screen misses, close,
@@ -253,7 +255,8 @@ fn dispatch(message: Message) {
             Device::lock().power_off();
         }
         Message::FetchCoreList => CoreManager::lock().list_cores(),
-        Message::ConsolePicture { wanted, id, count } => ui::cores_picture_read(wanted, &id, count),
+        Message::ConsolePicture(wanted, id) => ui::cores_picture_read(wanted, &id),
+        Message::ConsoleGames(index, turn, id) => ui::cores_games_count(index, turn, &id),
         Message::RunCore(id) => CoreManager::lock().run_core(&id, false),
         Message::GamesOpen(turn, console) => ui::games_worker_open(turn, console),
         Message::GamesRead(turn, wanted) => ui::games_worker_read(turn, wanted),

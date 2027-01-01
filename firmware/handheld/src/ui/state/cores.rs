@@ -91,29 +91,36 @@ pub(crate) fn carry_out(state: &RefCell<UiState>, action: Option<Action>) {
 }
 
 /// GB-349, GB-434: look on the card for the pictures of the consoles the Easy menu shows (the
-/// selected one and its two neighbors, one at a time). Asked once per console; without one the
+/// selected one and its two neighbors). GB-436: all that are missing at once, or one left behind by
+/// a slow read would stay behind while a button is held. Asked once per console; without one the
 /// firmware draws its general picture.
 pub(crate) fn picture_fill() {
-    let wanted = cores_screen::with(|s| {
-        let wanted = s.wanted_picture()?;
-        // The id goes on the stack: this runs at every step along the row of consoles.
-        let id = s.core(wanted.index).and_then(|core| arrayvec::ArrayString::<32>::from(&core.id).ok());
-        let count = !s.games_asked(wanted.index);
-        Some((wanted, id, count))
-    });
     #[cfg(feature = "scan-probe")]
     picture_probe();
-    let Some((wanted, id, count)) = wanted else {
-        return;
-    };
-    let Some(id) = id else {
-        // No core has an id this long (`core/info.rs`): it has no picture.
-        return cores_screen::with(|s| s.set_picture(wanted.index, wanted.turn, wanted.px, None));
-    };
-    #[cfg(feature = "scan-probe")]
-    crate::scan_probe::event(b'Q', wanted.index as u32, 0);
-    // GB-355: read by the worker, not by the thread that draws.
-    crate::worker::send(crate::worker::Message::ConsolePicture { wanted, id, count });
+    // The id goes on the stack: this runs at every step along the row of consoles. No core has one
+    // that is too long for it (`core/info.rs`).
+    let id = |s: &cores_screen::CoresScreen, index| s.core(index).and_then(|core| arrayvec::ArrayString::<32>::from(&core.id).ok());
+    while let Some((wanted, id)) = cores_screen::with(|s| {
+        let wanted = s.wanted_picture()?;
+        let id = id(s, wanted.index);
+        Some((wanted, id))
+    }) {
+        let Some(id) = id else {
+            wanted.answer(None);
+            cores_screen::with(|s| s.take_answer(false));
+            continue;
+        };
+        #[cfg(feature = "scan-probe")]
+        crate::scan_probe::event(b'Q', wanted.index as u32, 0);
+        // GB-355: read by the worker, not by the thread that draws.
+        crate::worker::send(crate::worker::Message::ConsolePicture(wanted, id));
+    }
+    if let Some((index, turn, id)) = cores_screen::with(|s| {
+        let (index, turn) = s.wanted_games()?;
+        Some((index, turn, id(s, index).unwrap_or_default()))
+    }) {
+        crate::worker::send(crate::worker::Message::ConsoleGames(index, turn, id));
+    }
 }
 
 /// Test firmware: the memory when the places for the pictures are taken and given back, and how
@@ -152,7 +159,7 @@ static PROBE_MAX_US: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU
 
 /// The worker's side of `picture_fill`: what the card has for the core, read into the place that
 /// came with the request and sent back to the screen.
-pub(crate) fn picture_read(mut wanted: cores_screen::WantedPicture, id: &str, count: bool) {
+pub(crate) fn picture_read(mut wanted: cores_screen::WantedPicture, id: &str) {
     use core::sync::atomic::Ordering::Acquire;
     // The row of consoles was left meanwhile: the place is given back here, at once.
     if wanted.turn != cores_screen::PICTURE_TURN.load(Acquire) {
@@ -183,17 +190,25 @@ pub(crate) fn picture_read(mut wanted: cores_screen::WantedPicture, id: &str, co
             PROBE_MAX_US.store(took, Relaxed);
         }
     }
-    // GB-408: and how many games the index has for it, the first time: opening the index takes
-    // longer than reading the picture, and the row of consoles waits for the answer.
-    let games = count.then(|| std::fs::File::open(format!("{BASE_DIR}games/{}", crate::ui::games_index::INDEX)).ok().and_then(|file| {
-        let mut index = crate::ui::games_index::Index::open(file).ok()?;
-        let core = *index.cores_of(id).ok()?.first()?;
-        Some(index.console(core).ok()??.count)
-    }));
     if wanted.turn != cores_screen::PICTURE_TURN.load(Acquire) {
         return;
     }
-    crate::ui::send(crate::ui::Message::ConsolePicture { index: wanted.index, turn: wanted.turn, px: wanted.px, size, games });
+    wanted.answer(size);
+    crate::ui::send(crate::ui::Message::ConsolePicture);
+}
+
+/// GB-408: how many games the index of the card has for a console. GB-436: apart from its picture,
+/// which does not wait for it: opening the index takes longer than reading the picture.
+pub(crate) fn games_count(index: usize, turn: u32, id: &str) {
+    if turn != cores_screen::PICTURE_TURN.load(core::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    let games = std::fs::File::open(format!("{BASE_DIR}games/{}", crate::ui::games_index::INDEX)).ok().and_then(|file| {
+        let mut index = crate::ui::games_index::Index::open(file).ok()?;
+        let core = *index.cores_of(id).ok()?.first()?;
+        Some(index.console(core).ok()??.count)
+    });
+    crate::ui::send(crate::ui::Message::ConsoleGames(index, turn, games));
 }
 
 impl UiState {

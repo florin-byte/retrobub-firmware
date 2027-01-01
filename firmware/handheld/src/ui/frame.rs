@@ -346,15 +346,33 @@ impl<S: Sink> Renderer<'_, S> {
         }
         self.panel_lines();
         let colors = colors();
+        // GB-436: the pictures of the consoles, when one is being read and this frame draws them.
+        let late = cores_screen::with(|s| s.late_lines()).map(|(top, bottom)| Rect::new(0, top, screen.w, bottom - top));
+        let late = late.filter(|late| areas.as_slice().iter().any(|a| a.intersect(late) == *late));
         for area in areas.as_slice().iter().map(|a| a.intersect(&screen)).filter(|a| !a.is_empty()) {
-            let (x0, x1) = (area.x as usize, area.right() as usize);
-            for y in area.y..area.bottom() {
-                paint_line(y, area.x, &mut self.line[x0..x1], &colors);
-                self.emit(y as usize, x0, x1);
+            match late {
+                Some(late) => {
+                    self.lines(area, late.bottom().max(area.y)..area.bottom(), &colors);
+                    self.lines(area, area.y..late.y.min(area.bottom()), &colors);
+                }
+                None => self.lines(area, area.y..area.bottom(), &colors),
             }
+        }
+        if let Some(late) = late {
+            cores_screen::with(|s| s.take_answer(true));
+            self.lines(late, late.y..late.bottom(), &colors);
         }
         self.finish();
         self.sink.flush();
+    }
+
+    /// The lines `ys` of `area`.
+    fn lines(&mut self, area: Rect, ys: core::ops::Range<i32>, colors: &Colors<Argb1555>) {
+        let (x0, x1) = (area.x as usize, area.right() as usize);
+        for y in ys {
+            paint_line(y, area.x, &mut self.line[x0..x1], colors);
+            self.emit(y as usize, x0, x1);
+        }
     }
 
     /// GB-317: what the menu of a game and its panels draw by themselves, before the lines of the

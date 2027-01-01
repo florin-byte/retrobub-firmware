@@ -38,7 +38,7 @@ pub mod outline;
 pub mod settings_panel;
 mod screenshot;
 mod state;
-pub(crate) use state::cores_picture_read;
+pub(crate) use state::{cores_games_count, cores_picture_read};
 pub(crate) use state::{games_worker_close, games_worker_open, games_worker_read, games_worker_run};
 
 use buttons::ButtonEvent;
@@ -119,8 +119,11 @@ pub enum Message {
     DockEnd,
     /// Take a UI screenshot
     Screenshot,
-    /// GB-355: the picture the card has for a console, or none (see `state::cores_picture_fill`)
-    ConsolePicture { index: usize, turn: u32, px: Vec<u16>, size: Option<(usize, usize)>, games: Option<Option<u32>> },
+    /// GB-355: the worker has looked for the picture of a console (see `state::cores_picture_fill`);
+    /// what it found waits in the screen's `Reply`, or a frame has taken it already
+    ConsolePicture,
+    /// How many games the index has for a console, or none
+    ConsoleGames(usize, u32, Option<u32>),
     /// GB-368: the worker's answers to the Games screen (see `state/games.rs`)
     GamesOpened(u32, state::GamesOpened),
     GamesLoaded(u32, games_screen::Loaded),
@@ -654,15 +657,12 @@ impl UI {
                     s.set_folders(folders);
                 });
             }
-            Message::ConsolePicture { index, turn, px, size, games } => {
-                cores_screen::with(|s| {
-                    if let Some(games) = games {
-                        s.set_games(index, games);
-                    }
-                    s.set_picture(index, turn, px, size);
-                });
-                #[cfg(feature = "scan-probe")]
-                crate::scan_probe::event(b'A', index as u32, 0);
+            Message::ConsolePicture => cores_screen::with(|s| s.take_answer(false)),
+            Message::ConsoleGames(index, turn, games) => {
+                // The row of consoles was left meanwhile: the cores may be others now.
+                if turn == cores_screen::PICTURE_TURN.load(std::sync::atomic::Ordering::Acquire) {
+                    cores_screen::with(|s| s.set_games(index, games));
+                }
             }
             Message::FatalError(error) => {
                 // The game screen is left without being closed.

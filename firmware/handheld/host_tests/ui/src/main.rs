@@ -86,6 +86,8 @@ mod ui {
     pub mod power_menu;
 }
 
+#[cfg(test)]
+mod carousel_tests;
 mod fontgen;
 
 #[path = "../../../src/util/png_thumb.rs"]
@@ -1020,6 +1022,25 @@ impl Frame {
     }
 }
 
+/// What `fixture/consoles` has for the core `id`, read into the place that came with the request.
+fn card_picture(id: &str, wanted: &mut cores_screen::WantedPicture) -> Option<(usize, usize)> {
+    let last = id.rsplit('.').next().unwrap_or("");
+    let name = if last == "Dreamcast" { "DC" } else { last };
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixture/consoles/");
+    std::fs::File::open(format!("{path}{name}.rbi")).ok()
+        .and_then(|file| games_index::read_picture(file, 192, 128).ok())
+        // A rev4 card has pictures of twice the size: each pixel of the fixture four times.
+        .map(|(w, h, px)| if size().0 == 240 { (w, h, px) } else {
+            (w * 2, h * 2, (0..w * h * 4).map(|i| px[i / (w * 2) / 2 * w + i % (w * 2) / 2]).collect())
+        })
+        // As the firmware reads it: through the file's bytes, into the place it was given.
+        .and_then(|(w, h, px)| {
+            let mut file = b"RBI1".to_vec();
+            file.extend([w as u16, h as u16].iter().chain(&px).flat_map(|v| v.to_le_bytes()));
+            games_index::read_picture_into(&file[..], 192, 128, wanted.zoom, &mut wanted.px).ok()
+        })
+}
+
 struct Harness;
 
 thread_local! {
@@ -1131,22 +1152,9 @@ impl Harness {
             let id = c.core(wanted.index).map(|core| core.id.clone()).unwrap_or_default();
             Some((wanted, id))
         }) {
-            let last = id.rsplit('.').next().unwrap_or("");
-            let name = if last == "Dreamcast" { "DC" } else { last };
-            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixture/consoles/");
-            let size = std::fs::File::open(format!("{path}{name}.rbi")).ok()
-                .and_then(|file| games_index::read_picture(file, 192, 128).ok())
-                // A rev4 card has pictures of twice the size: each pixel of the fixture four times.
-                .map(|(w, h, px)| if size().0 == 240 { (w, h, px) } else {
-                    (w * 2, h * 2, (0..w * h * 4).map(|i| px[i / (w * 2) / 2 * w + i % (w * 2) / 2]).collect())
-                })
-                // As the firmware reads it: through the file's bytes, into the place it was given.
-                .and_then(|(w, h, px)| {
-                    let mut file = b"RBI1".to_vec();
-                    file.extend([w as u16, h as u16].iter().chain(&px).flat_map(|v| v.to_le_bytes()));
-                    games_index::read_picture_into(&file[..], 192, 128, wanted.zoom, &mut wanted.px).ok()
-                });
-            cores_screen::with(|c| c.set_picture(wanted.index, wanted.turn, wanted.px, size));
+            let size = card_picture(&id, &mut wanted);
+            wanted.answer(size);
+            cores_screen::with(|c| c.take_answer(false));
         }
     }
 
