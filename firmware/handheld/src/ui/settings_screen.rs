@@ -14,9 +14,10 @@ use core::cell::RefCell;
 use core::fmt::Write;
 use std::borrow::Cow;
 
-use super::draw::{Rect, Span, StackStr, FONT12};
+use super::draw::{Pixel, Rect, Span, StackStr, FONT12};
 use super::game_screen::Key;
 use super::list::{thumb, List};
+use super::look;
 use super::widgets::{self, Colors, BTN_A, BTN_B, GAP, HINT, STATUS};
 
 const ROW: i32 = 20;
@@ -456,8 +457,8 @@ impl SettingsScreen {
     // ---- drawing ----
 
     /// Columns `x ..` of screen line `y`, as the screen has them.
-    pub fn paint<P: Copy>(&self, y: i32, x: i32, px: &mut [P], c: &Colors<P>) {
-        px.fill(c.bg);
+    pub fn paint<P: Pixel>(&self, y: i32, x: i32, px: &mut [P], c: &Colors<P>) {
+        widgets::clear(px, c);
         if !self.active || y < STATUS {
             return;
         }
@@ -474,7 +475,7 @@ impl SettingsScreen {
         self.draw_choice(span, c);
     }
 
-    fn draw_row<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>, index: usize, row: &Row) {
+    fn draw_row<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>, index: usize, row: &Row) {
         let view = self.view();
         let top = view.y - self.list.scroll() + index as i32 * ROW;
         let focused = self.list.current() == Some(index);
@@ -482,38 +483,61 @@ impl SettingsScreen {
         if editing.is_some() {
             span.frame(Rect::new(view.x, top, view.w, ROW), c.border);
         }
-        let fg = if focused { c.fg_highlight } else { c.fg };
-        // The name has all the row; what is at the right is drawn over it.
-        span.text(&FONT12, view.x + 2, top + 2, &row.name, fg, view);
+        let ink = c.look.style().filter(|_| focused).map(|s| &s.row_ink);
+        let fg = ink.map_or(if focused { c.fg_highlight } else { c.fg }, |i| look::rgb(i.text));
         let right = view.right() - 4;
+        let left = view.x + if c.look.style().is_some() { 6 } else { 2 };
+        if c.look.style().is_some() {
+            let end = match &row.kind {
+                Kind::Checkbox(_) => right - (ROW - 4) - 4,
+                Kind::Subpage => right - 20,
+                Kind::List(choices, value) => {
+                    let text = usize::try_from(*value).ok().and_then(|i| choices.get(i)).unwrap_or("");
+                    right - FONT12.text_width(text) - 6
+                }
+                _ => right,
+            };
+            if let Some(ink) = ink {
+                look::write(span, &FONT12, left, end - left, top + 2, &row.name, ink, 0, view);
+            } else {
+                span.text_fit(&FONT12, left, end - left, top + 2, &row.name, fg, view);
+            }
+        } else {
+            // The name has all the row; what is at the right is drawn over it.
+            span.text(&FONT12, left, top + 2, &row.name, fg, view);
+        }
         match &row.kind {
             Kind::Info => {}
-            Kind::Subpage => span.bitmap16(right - 16, top + 6, 16, &ARROW, c.text_secondary, view),
+            Kind::Subpage => span.bitmap16(right - 16, top + 6, 16, &ARROW, if focused && c.look.style().is_some() { fg } else { c.text_secondary }, view),
             Kind::Checkbox(on) => {
                 let size = ROW - 4;
                 let rect = Rect::new(right - size, top + 2, size, size);
-                span.panel(rect, c.surface, c.border);
+                widgets::overlay(span, c, rect);
                 if *on {
-                    span.fill(rect.inset(2), c.text_dim);
+                    span.fill(rect.inset(if c.look.style().is_some() { 4 } else { 2 }), c.look.style().map_or(c.text_dim, |s| look::rgb(s.thumb)));
                 }
             }
             Kind::List(choices, value) => {
                 let text = usize::try_from(*value).ok().and_then(|i| choices.get(i)).unwrap_or("");
-                span.text(&FONT12, right - FONT12.text_width(text), top + 2, text, fg, view);
+                let width = FONT12.text_width(text);
+                if let Some(ink) = ink {
+                    look::write(span, &FONT12, right - width, width, top + 2, text, ink, 0, view);
+                } else {
+                    span.text(&FONT12, right - width, top + 2, text, fg, view);
+                }
             }
             Kind::Date(date) => {
                 let (date, part) = match editing {
                     Some((part, date)) => (date, Some(part)),
                     None => (*date, None),
                 };
-                self.draw_date(span, c, right, top + 2, date, part);
+                self.draw_date(span, c, right, top + 2, date, part, focused);
             }
         }
     }
 
-    /// A date and time ending at `right`. `part`: it is being changed, and this part has the
-    /// buttons; the rest is dimmed.
-    fn draw_date<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>, right: i32, top: i32, date: DateTime, part: Option<usize>) {
+    /// A date and time ending at `right`. `part`: the part being changed.
+    fn draw_date<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>, right: i32, top: i32, date: DateTime, part: Option<usize>, focused: bool) {
         let view = self.view();
         let hour = if self.time_24h {
             date.hour
@@ -559,11 +583,22 @@ impl SettingsScreen {
         for (text, of, space) in pieces {
             x += space;
             let bright = part.is_none() || (of.is_some() && *of == part);
-            x = span.text(&FONT12, x, top, text.as_str(), if bright { c.text } else { c.text_dim }, view);
+            if let Some(style) = c.look.style() {
+                let w = FONT12.text_width(text.as_str());
+                if part.is_some() && bright {
+                    let r = Rect::new(x - 1, top, w + 2, FONT12.line_height);
+                    look::draw(span, r, &look::Paint { alpha: 255, shadow: None, ..style.panel });
+                }
+                let ink = if !focused || (part.is_some() && bright) { &style.panel_ink } else { &style.row_ink };
+                look::write(span, &FONT12, x, w, top, text.as_str(), ink, 0, view);
+                x += w;
+            } else {
+                x = span.text(&FONT12, x, top, text.as_str(), if bright { c.text } else { c.text_dim }, view);
+            }
         }
     }
 
-    fn draw_choice<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>) {
+    fn draw_choice<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
         let (Some(choice), Some(card)) = (self.choice, self.choice_card()) else { return };
         if !card.has_line(span.y) {
             return;
@@ -574,7 +609,7 @@ impl SettingsScreen {
         let count = choices.len();
         let visible = self.choice_rows(count);
         let scrollbar = count > visible;
-        span.panel(card, c.surface, c.border);
+        widgets::overlay(span, c, card);
         let inner = Rect::new(card.x + 2, card.y + 2, card.w - if scrollbar { 8 } else { 4 }, card.h - 4);
         if scrollbar {
             let (top, bottom) =
@@ -800,9 +835,11 @@ mod tests {
     #[test]
     fn every_line_can_be_drawn() {
         let colors = Colors {
+            look: crate::ui::look::Look::Flat,
+            bg_rgb: [0; 3],
             bg: 0u8, surface: 1, surface_alt: 2, highlight: 3, border: 4, border_dim: 5, text: 6,
             text_dim: 7, text_secondary: 8, icon: 9, fg: 10, fg_highlight: 11, fg_surface: 12, fg_accent: 27,
-            logo_face: 13, logo_shadow: 14, fg_rgba: [15, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
+            logo_face: 13, logo: crate::ui::logo::PLAIN, status_rgb: [0; 3], fg_rgba: [15, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
             border_rgb: [23, 0, 0], surface_rgb: [24, 0, 0], track_rgb: [25, 0, 0], level_rgb: [26, 0, 0],
         };
         for (w, h) in [(240, 160), (360, 240), (40, 30), (0, 0)] {

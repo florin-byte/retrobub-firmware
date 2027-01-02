@@ -1,11 +1,16 @@
 # A color theme on the SD card
 
-The Retro Bub firmware has six built-in themes. You can add one of your own with a text file on the card,
+The Retro Bub firmware has ten built-in themes: Game Bub, DMG, GBC, GBA, NES, Sky, **Royal** (glossy blue bars and cream
+boxes), **Glass** (pale panes the picture shows through), **Picnic** (cream, pine green and apricot) and **Desktop** (a
+Start menu and windows). Each has boxes and buttons of its own, and a dark version. You can add one of your own with a text file on the card,
 `/settings/theme.txt`. When the file is good, Settings, Theme has one more choice: **Card**. Dark Mode switches to
 the file's dark colors, if it has any.
 
+![Nine of the themes in the Easy menu](img/themes-menu.png)
+
 The file is read once, when the console starts. After changing it, restart the console; taking the card out and
-putting it back is not enough. The colors are used for the menus and for the boot animation.
+putting it back is not enough. The colors are used for the menus and for the logo. A theme of the card is a set
+of colors: its boxes are plain, not drawn as in the themes of the firmware.
 
 If the file is missing or has a mistake in it, Card is simply not in the list, and a console that was set to Card
 shows the Game Bub theme until a good file is back. Nothing else is affected.
@@ -34,7 +39,7 @@ Colors are plain RGB, there is no transparency.
 
 | Name | What it colors | If omitted |
 | --- | --- | --- |
-| `bg` | Screen background; boot animation background | Required in the base palette |
+| `bg` | Screen background | Required in the base palette |
 | `surface` | Menus, checkboxes and focused buttons | `bg` |
 | `surface_alt` | Buttons without focus | `bg` |
 | `fg` | Text without a color of its own | `text` |
@@ -47,8 +52,8 @@ Colors are plain RGB, there is no transparency.
 | `status_bg` | Status bar background | `bg` |
 | `status_fg` | Status bar text | `fg` |
 | `icon` | Button hint pictures | `text` |
-| `logo_face` | Face of the main menu and boot logo | `#810F97` (original logo purple) |
-| `logo_shadow` | Shadow of the main menu and boot logo | `#5B0B6A` (original logo dark purple) |
+| `logo_face` | Color of the logo, and of what is selected among the lists | `#810F97` (original logo purple) |
+| `logo_shadow` | The outline of the logo is a darker shade of it | `#5B0B6A` (original logo dark purple) |
 | `level` | Filled part of the volume and brightness bars | `text` |
 | `icon_dim` | Volume and brightness bar pictures | `text_dim` |
 | `track` | Empty part of the volume and brightness bars | `text_dim` |

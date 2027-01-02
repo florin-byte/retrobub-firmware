@@ -671,6 +671,9 @@ impl Panels {
                 for (i, name) in ["Rename", "Delete list"].iter().enumerate() {
                     let on = *delete == (i == 1);
                     let rect = Rect::new(area.x + (area.w - 160) / 2, area.y + 24 + i as i32 * 26, 160, 22);
+                    if widgets::style_button(span, c, rect, rect.y + 3, name, on) {
+                        continue;
+                    }
                     span.pill(rect, 8, if on { c.logo_face } else { c.surface });
                     span.text_middle(if on { &FONT12B } else { &FONT12 }, rect.x, rect.w, rect.y + 3, name, if on { c.fg_accent } else { c.fg_surface }, rect);
                 }
@@ -679,8 +682,12 @@ impl Panels {
             Mode::Sure { list } => {
                 let area = self.area();
                 let rect = Rect::new(area.x + (area.w - 184) / 2, area.y + 26, 184, 3 * LINE + 16);
-                span.pill(rect, 10, c.logo_face);
-                span.pill(rect.inset(2), 8, c.surface);
+                if c.look.style().is_some() {
+                    widgets::overlay(span, c, rect);
+                } else {
+                    span.pill(rect, 10, c.logo_face);
+                    span.pill(rect.inset(2), 8, c.surface);
+                }
                 let mut first = StackStr::<48>::new();
                 let _ = write!(first, "Delete \"{list}\"?");
                 for (i, text) in [first.as_str(), "Only the list goes away.", "The games stay on the card."].iter().enumerate() {
@@ -695,14 +702,18 @@ impl Panels {
     fn paint_tags<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
         let area = self.area();
         if self.overview.is_none() {
+            widgets::panel(span, c, Rect::new(area.x, area.y + 44, area.w, LINE + 8));
             span.text_middle(&FONT12, area.x, area.w, area.y + 48, "Loading...", c.text_secondary, area);
             return;
         }
         let lists = matches!(self.mode, Mode::Lists { .. });
-        let here = What::List(self.here.clone());
-        self.surface.paint(span, c, self.view(), if lists { self.items.iter().position(|w| *w == here) } else { None });
+        let here = if lists { self.items.iter().position(|w| matches!(w, What::List(list) if list == &self.here)) } else { None };
+        self.surface.paint(span, c, self.view(), here);
         let (item, tag) = (self.selected_item(), self.surface.current());
         let strip = self.strip();
+        if !self.pictures() {
+            widgets::panel(span, c, strip);
+        }
         let mut about = StackStr::<64>::new();
         match (&self.mode, tag) {
             (Mode::Add { title, .. }, _) => drop(write!(about, "{}", FONT12.fit(title, strip.w - 8).0)),
@@ -717,7 +728,11 @@ impl Panels {
             (_, None) => {}
         }
         if self.pictures() {
-            span.pill(strip, 6, c.surface);
+            if c.look.style().is_some() {
+                widgets::panel(span, c, strip);
+            } else {
+                span.pill(strip, 6, c.surface);
+            }
             // No room is kept for more pictures than there are games.
             let places = tag.and_then(|t| t.count).unwrap_or(0).min(PREVIEWS as u32) as i32;
             let (left, pictures) = (strip.x + 4, places * (PREVIEW as i32 + 1));
@@ -774,6 +789,9 @@ impl Panels {
         let mut note = StackStr::<16>::new();
         let x = keys.right() + 6;
         let right = Rect::new(x, keys.y, area.right() - x, area.bottom() - PILL - GAP - keys.y);
+        widgets::panel(span, c, right);
+        let inset = if c.look.backdrop() { 4 } else { 0 };
+        let content = Rect::new(right.x + inset, right.y, right.w - 2 * inset, right.h);
         let delete = if self.text.is_empty() { "Back" } else { "Delete" };
         let field = Rect::new(area.x, area.y, area.w, LINE);
         match &self.mode {
@@ -786,11 +804,11 @@ impl Panels {
                 if right.has_line(span.y) && (at + 1) * LINE <= right.h {
                     if let Some(tag) = self.hits.get(at as usize).and_then(|&i| self.surface.tags().get(i as usize)) {
                         let top = right.y + at * LINE;
-                        tag.icon.paint(span, right.x, top + 3, right);
-                        span.text_fit(&FONT12, right.x + 13, right.w - 13 - 26, top, &tag.name, c.fg, right);
+                        tag.icon.paint(span, content.x, top + 3, right);
+                        span.text_fit(&FONT12, content.x + 13, content.w - 13 - 26, top, &tag.name, c.fg, right);
                         let mut count = StackStr::<12>::new();
                         let _ = write!(count, "{}", tag.count.unwrap_or(0));
-                        span.text_right(&FONT10, right.right() - 26, 24, top + 2, count.as_str(), c.text_dim, right);
+                        span.text_right(&FONT10, content.right() - 26, 24, top + 2, count.as_str(), c.text_dim, right);
                     }
                 }
                 widgets::pill_hints(span, c, self.screen, &[], &[("B", delete), ("Y", "Show"), ("A", "Letter")]);
@@ -798,12 +816,12 @@ impl Panels {
             _ => {
                 let _ = write!(note, "{} / {}", self.text.len(), games_keys::TEXT);
                 for (i, text) in ["The list is saved on", "the card as a text", "file with this name:"].iter().enumerate() {
-                    span.text_fit(&FONT12, right.x, right.w, right.y + 4 + i as i32 * LINE, text, c.text_secondary, right);
+                    span.text_fit(&FONT12, content.x, content.w, right.y + 4 + i as i32 * LINE, text, c.text_secondary, right);
                 }
                 let mut name = StackStr::<32>::new();
                 let _ = write!(name, "{}.txt", list_name(&self.text));
                 if !self.text.is_empty() {
-                    span.text_fit(&FONT12B, right.x, right.w, right.y + 4 + 4 * LINE, name.as_str(), c.fg, right);
+                    span.text_fit(&FONT12B, content.x, content.w, right.y + 4 + 4 * LINE, name.as_str(), c.fg, right);
                 }
                 widgets::pill_hints(span, c, self.screen, &[], &[("B", delete), ("Y", "Save"), ("A", "Letter")]);
             }

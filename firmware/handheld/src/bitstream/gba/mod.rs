@@ -782,6 +782,10 @@ impl CoreHandler for Gba {
         Some(size)
     }
 
+    fn adds_to_save(&self) -> bool {
+        self.emu_cart_config.as_ref().is_some_and(|e| e.has_rtc)
+    }
+
     fn on_after_file_save(&mut self, id: u16, file: &mut File) -> Result<(), String> {
         assert!(id == FILE_SAVE);
 

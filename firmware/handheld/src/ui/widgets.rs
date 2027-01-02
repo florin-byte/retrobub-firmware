@@ -1,8 +1,10 @@
 //! What the screens drawn by the firmware have in common: the theme's colors, the place of a
 //! screen's content, the framed list with its scrollbar, the button hints along the bottom.
 
-use super::draw::{Rect, Span, FONT10, FONT12};
+use super::draw::{Pixel, Rect, Span, FONT10, FONT12};
 use super::list::List;
+use super::logo::Logo;
+use super::look::{self, Ink, Look};
 
 /// The status bar above the screen, and the space around the screen's content.
 pub const STATUS: i32 = 16;
@@ -27,7 +29,10 @@ pub const BTN_DPAD_DOWN: [u16; 12] =
 /// as it comes out over each background.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Colors<P> {
+    /// GB-437: how boxes are drawn.
+    pub look: Look,
     pub bg: P,
+    pub bg_rgb: [u8; 3],
     pub surface: P,
     pub surface_alt: P,
     pub highlight: P,
@@ -40,9 +45,9 @@ pub struct Colors<P> {
     pub fg: P,
     pub fg_highlight: P,
     pub fg_surface: P,
-    /// The logo of the main menu: its face and its shadow.
+    /// The color of the logo: what is selected among the tags, too.
     pub logo_face: P,
-    pub logo_shadow: P,
+    pub logo: Logo,
     /// GB-435: a text over `logo_face` (a selected tag): black or white, whichever is easier to read.
     pub fg_accent: P,
     /// The UI's text color as it is, slightly transparent (red, green, blue, opacity): for text
@@ -50,6 +55,7 @@ pub struct Colors<P> {
     pub fg_rgba: [u8; 4],
     /// The status bar, and its text as it comes out over it.
     pub status_bg: P,
+    pub status_rgb: [u8; 3],
     pub status_fg: P,
     /// The picture on the volume and brightness bars.
     pub icon_dim: P,
@@ -66,16 +72,78 @@ pub fn area(screen: Rect) -> Rect {
     Rect::new(PAD, STATUS + PAD, screen.w - 2 * PAD, screen.h - STATUS - 2 * PAD)
 }
 
+/// The background of a screen, unless something is behind it already (`Look::backdrop`).
+pub fn clear<P: Pixel>(px: &mut [P], c: &Colors<P>) {
+    if !c.look.backdrop() {
+        px.fill(c.bg);
+    }
+}
+
+/// A box under text that has no box of its own, where the background is not plain.
+pub fn panel<P: Pixel>(span: &mut Span<P>, c: &Colors<P>, rect: Rect) {
+    if let Some(paint) = c.look.panel(c) {
+        look::draw(span, rect, &paint);
+    }
+}
+
+/// A card over other content. Keep its fill opaque and its drawing inside its rectangle.
+pub fn overlay<P: Pixel>(span: &mut Span<P>, c: &Colors<P>, rect: Rect) {
+    match c.look.style() {
+        Some(style) => look::draw(span, rect, &look::Paint { alpha: 255, shadow: None, ..style.panel }),
+        None => span.panel(rect, c.surface, c.border),
+    }
+}
+
+/// A style button. The caller keeps its old drawing for a flat theme.
+pub fn style_button<P: Pixel>(span: &mut Span<P>, c: &Colors<P>, rect: Rect, top: i32, text: &str, selected: bool) -> bool {
+    let Some(style) = c.look.style() else { return false };
+    let (paint, ink) = if selected { (&style.row, &style.row_ink) } else { (&style.panel, &style.panel_ink) };
+    look::draw(span, rect, &look::Paint { alpha: 255, shadow: None, ..*paint });
+    look::write(span, &FONT12, rect.x + 2, rect.w - 4, top, text, ink, 1, rect);
+    true
+}
+
+/// The selected row of a list, in the theme's color: `cut` rounds it.
+pub fn row<P: Pixel>(span: &mut Span<P>, c: &Colors<P>, rect: Rect, cut: i32, clip: Rect) {
+    match c.look.style() {
+        Some(style) if clip.has_line(span.y) => look::draw(span, rect, &style.row),
+        Some(_) => {}
+        None if clip.has_line(span.y) => span.pill(rect, cut, c.highlight),
+        None => {}
+    }
+}
+
+/// The shadow of the text of the selected row.
+pub fn row_shadow<P: Pixel>(c: &Colors<P>) -> Option<P> {
+    c.look.style().and_then(|style| style.row_ink.shadow).map(look::rgb)
+}
+
 /// The frame of a list, its scrollbar and the background of its selected row. `view` is the rows'
 /// window inside `container`.
-pub fn list_frame<P: Copy>(span: &mut Span<P>, c: &Colors<P>, container: Rect, view: Rect, list: &List, row: i32) {
-    span.frame(container, c.border);
+pub fn list_frame<P: Pixel>(span: &mut Span<P>, c: &Colors<P>, container: Rect, view: Rect, list: &List, row: i32) {
+    let style = c.look.style();
+    match c.look.panel(c) {
+        Some(paint) => look::draw(span, container, &paint),
+        None => span.frame(container, c.border),
+    }
     if let Some((top, bottom)) = list.thumb(row, view.h, view.h) {
-        span.fill(Rect::new(container.right() - 4, view.y + top, 2, bottom - top), c.border);
+        if let Some(style) = style {
+            span.fill(Rect::new(container.right() - 4, view.y, 2, view.h), look::rgb(style.track));
+            span.fill(Rect::new(container.right() - 4, view.y + top, 2, bottom - top), look::rgb(style.thumb));
+            if super::desktop::is(c.look) {
+                span.fill(Rect::new(container.right() - 4, view.y + top, 1, bottom - top), c.border);
+            }
+        } else {
+            span.fill(Rect::new(container.right() - 4, view.y + top, 2, bottom - top), c.border);
+        }
     }
     if let Some(current) = list.current() {
         let y = view.y - list.scroll() + current as i32 * row;
-        span.fill(Rect::new(view.x, y, view.w, row).intersect(&view), c.highlight);
+        let rect = Rect::new(view.x, y, view.w, row);
+        match style {
+            Some(_) => self::row(span, c, rect, 0, view),
+            None => span.fill(rect.intersect(&view), c.highlight),
+        }
     }
 }
 
@@ -85,23 +153,26 @@ pub fn hint_width(label: &str) -> i32 {
 }
 
 /// A button hint with its left end at `x` and the top of its picture's row at `y`.
-pub fn hint<P: Copy>(span: &mut Span<P>, c: &Colors<P>, x: i32, y: i32, icon: &[u16; 12], label: &str, clip: Rect) {
+pub fn hint<P: Pixel>(span: &mut Span<P>, c: &Colors<P>, x: i32, y: i32, icon: &[u16; 12], label: &str, clip: Rect) {
     hint_in(span, x, y, icon, label, c.icon, c.text, clip);
 }
 
 /// A button hint in other colors (one that cannot be used yet).
 #[allow(clippy::too_many_arguments)]
-pub fn hint_in<P: Copy>(span: &mut Span<P>, x: i32, y: i32, icon: &[u16; 12], label: &str, picture: P, text: P, clip: Rect) {
+pub fn hint_in<P: Pixel>(span: &mut Span<P>, x: i32, y: i32, icon: &[u16; 12], label: &str, picture: P, text: P, clip: Rect) {
     span.bitmap16(x, y + 1, 12, &icon[..], picture, clip);
     span.text(&FONT12, x + 18, y + (HINT - LINE) / 2, label, text, clip);
 }
 
 /// Button hints along the bottom of a screen: one in the middle, or spread from side to side.
-pub fn hints<P: Copy>(span: &mut Span<P>, c: &Colors<P>, screen: Rect, hints: &[(&[u16; 12], &str)]) {
+pub fn hints<P: Pixel>(span: &mut Span<P>, c: &Colors<P>, screen: Rect, hints: &[(&[u16; 12], &str)]) {
     let area = area(screen);
     let y = area.bottom() - HINT;
     if span.y < y - 2 {
         return;
+    }
+    if c.look.backdrop() {
+        return boxed_hints(span, c, area, hints);
     }
     let total: i32 = hints.iter().map(|(_, label)| hint_width(label)).sum();
     let gap = if hints.len() > 1 { (area.w - total) as f32 / (hints.len() - 1) as f32 } else { 0.0 };
@@ -109,6 +180,38 @@ pub fn hints<P: Copy>(span: &mut Span<P>, c: &Colors<P>, screen: Rect, hints: &[
     for (icon, label) in hints {
         hint(span, c, x.round() as i32, y, icon, label, screen);
         x += hint_width(label) as f32 + gap;
+    }
+}
+
+/// As `hints`, each in a box.
+fn boxed_hints<P: Pixel>(span: &mut Span<P>, c: &Colors<P>, area: Rect, hints: &[(&[u16; 12], &str)]) {
+    // Two lines into the margin, clear of the box above.
+    let y = area.bottom() - PILL + 2;
+    let width = |label: &str| hint_width(label) + 8;
+    let total: i32 = hints.iter().map(|(_, label)| width(label)).sum();
+    let gap = if hints.len() > 1 { (area.w - total) / (hints.len() as i32 - 1) } else { 0 };
+    let mut x = if hints.len() > 1 { area.x } else { area.x + (area.w - total) / 2 };
+    for (at, (icon, label)) in hints.iter().enumerate() {
+        // The last one ends where the screen does.
+        if at > 0 && at + 1 == hints.len() {
+            x = area.right() - width(label);
+        }
+        let rect = Rect::new(x, y, width(label), PILL);
+        let go = core::ptr::eq(*icon, &BTN_A) || **icon == BTN_A;
+        match c.look.style() {
+            Some(style) => {
+                let (paint, ink) = if go { (&style.go, &style.go_ink) } else { (&style.hint, &style.hint_ink) };
+                look::draw(span, rect, paint);
+                span.bitmap16(x + 3, y + 1, 12, &icon[..], look::rgb(ink.text), rect);
+                look::write(span, &FONT12, x + 20, rect.w, y - 1, label, ink, 0, rect);
+            }
+            None => {
+                span.pill(rect, PILL / 2, c.surface);
+                span.bitmap16(x + 3, y + 1, 12, &icon[..], c.fg_surface, rect);
+                span.text(&FONT12, x + 20, y - 1, label, c.fg_surface, rect);
+            }
+        }
+        x += rect.w + gap;
     }
 }
 
@@ -125,9 +228,21 @@ pub fn pill_width(button: &str, label: &str) -> i32 {
 }
 
 /// A hint in a pill, its left end at `x` and its top at `y`.
-pub fn pill_hint<P: Copy>(span: &mut Span<P>, c: &Colors<P>, x: i32, y: i32, button: &str, label: &str, clip: Rect) {
+pub fn pill_hint<P: Pixel>(span: &mut Span<P>, c: &Colors<P>, x: i32, y: i32, button: &str, label: &str, clip: Rect) {
     let (bw, w) = (pill_button_width(button), pill_width(button, label));
     let top = y + (PILL - FONT10.line_height) / 2;
+    if let Some(style) = c.look.style() {
+        let (paint, ink, key, key_ink) = match button {
+            "A" => (&style.go, &style.go_ink, style.go_key, style.go_key_ink),
+            _ => (&style.hint, &style.hint_ink, style.key, style.key_ink),
+        };
+        look::draw(span, Rect::new(x, y, w, PILL), paint);
+        span.pill(Rect::new(x + 2, y + 2, bw - 1, PILL - 4), PILL / 2 - 2, look::rgb(key));
+        let key_ink = Ink { text: key_ink, shadow: None };
+        look::write(span, &FONT10, x + 2, bw - 1, top, button, &key_ink, 1, clip);
+        look::write(span, &FONT10, x + bw + 4, w, top, label, ink, 0, clip);
+        return;
+    }
     span.pill(Rect::new(x, y, w, PILL), PILL / 2, c.surface);
     span.pill(Rect::new(x + 1, y + 1, bw, PILL - 2), PILL / 2 - 1, c.fg_surface);
     span.text_middle(&FONT10, x + 1, bw, top, button, c.surface, clip);
@@ -136,7 +251,7 @@ pub fn pill_hint<P: Copy>(span: &mut Span<P>, c: &Colors<P>, x: i32, y: i32, but
 
 /// Hints in pills along the bottom of a screen: `left` from the left edge, `right` up to the right
 /// one.
-pub fn pill_hints<P: Copy>(span: &mut Span<P>, c: &Colors<P>, screen: Rect, left: &[(&str, &str)], right: &[(&str, &str)]) {
+pub fn pill_hints<P: Pixel>(span: &mut Span<P>, c: &Colors<P>, screen: Rect, left: &[(&str, &str)], right: &[(&str, &str)]) {
     let area = area(screen);
     let y = area.bottom() - PILL;
     if span.y < y {

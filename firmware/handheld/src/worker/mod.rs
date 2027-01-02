@@ -86,8 +86,10 @@ pub enum Message {
     /// GB-435: the folders of the card that are to be lists, and those that are not.
     SaveFolders(Vec<(String, bool)>),
     GamesRun(u32),
+    /// GB-436: a picture of the card's `wallpaper` folder, or none
+    SetWallpaper(Option<String>),
     /// Exit the current core (or cancel loading). The sender is told when the game's memory
-    /// (save buffers, radio) is released, before the boot bitstream loads.
+    /// (save buffers, radio) is released and the boot bitstream runs.
     ExitCore(Option<crate::util::signal::Signal>),
     /// Dual Core Link waiting room: play without the saves
     SyncBlankSave,
@@ -143,16 +145,23 @@ pub fn start() {
         .stack_size(16 * 1024)
         .spawn(move || {
             let mut last_link_poll = std::time::Instant::now();
+            let mut reading_table = false;
             loop {
-                match receiver.recv_timeout(std::time::Duration::from_millis(500)) {
+                // GB-439: while the card's table is being read, only what is already waiting comes first.
+                let wait = if reading_table { 1 } else { 500 };
+                match receiver.recv_timeout(std::time::Duration::from_millis(wait)) {
                     Ok(message) => {
                         log::debug!("Dispatch {:?}", message);
                         dispatch(message);
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let idle = crate::core::CoreManager::lock().is_idle();
+                        reading_table = idle && crate::util::free_space::step();
+                    }
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
-                crate::core::dc_probe_poll();
+                #[cfg(feature = "dc-probe")]
+                crate::core::dc_probe::poll();
                 if last_link_poll.elapsed() >= std::time::Duration::from_millis(500) {
                     last_link_poll = std::time::Instant::now();
                     crate::link::poll();
@@ -260,9 +269,16 @@ fn dispatch(message: Message) {
         Message::RunCore(id) => CoreManager::lock().run_core(&id, false),
         Message::GamesOpen(turn, console) => ui::games_worker_open(turn, console),
         Message::GamesRead(turn, wanted) => ui::games_worker_read(turn, wanted),
-        Message::ScanGames => ui::scan_games(),
-        Message::SaveFolders(folders) => ui::save_folders(folders),
+        Message::ScanGames => {
+            crate::util::free_space::finish();
+            ui::scan_games()
+        }
+        Message::SaveFolders(folders) => {
+            crate::util::free_space::finish();
+            ui::save_folders(folders)
+        }
         Message::GamesClose => ui::games_worker_close(),
+        Message::SetWallpaper(name) => ui::set_wallpaper(name),
         Message::GamesRun(game) => {
             if let Some((core, path)) = ui::games_worker_run(game) {
                 CoreManager::lock().run_game(&core, path);

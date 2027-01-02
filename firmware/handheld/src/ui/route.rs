@@ -130,6 +130,8 @@ impl Router {
             // The Error screen has only Start, which no other screen uses.
             let action = info_screen::with(|s| s.button(key, pad == Pad::Start, pressed));
             host.info(action);
+        } else if pad == Pad::Start && main_menu_screen::with(|m| m.active()) {
+            main_menu_screen::with(|m| m.start(pressed, repeat));
         } else if pad == Pad::Select {
             if pressed && !repeat && games_screen::with(|s| s.active()) {
                 let action = games_screen::with(|s| s.search_key());
@@ -142,7 +144,12 @@ impl Router {
                 host.setup(action);
             } else if main_menu_screen::with(|m| m.active()) {
                 let action = main_menu_screen::with(|m| m.button(key, pressed, repeat));
-                host.main_menu(action);
+                if action == Some(main_menu_screen::Action::Power) {
+                    let open = power_menu::with(|m| m.toggle());
+                    host.power_menu_changed(open);
+                } else {
+                    host.main_menu(action);
+                }
             } else if tools_screen::with(|s| s.active()) {
                 let action = tools_screen::with(|s| s.button(key, pressed, repeat));
                 host.tools(action);

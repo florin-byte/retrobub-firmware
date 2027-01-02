@@ -63,9 +63,9 @@ class HandheldBoot extends Module with Core {
     io.host.commandHost.error := true.B
     io.host.commandCore.request := false.B
 
-    // Logo animation
-    val logo = Module(new Logo(io.video))
-    io.video := logo.io.video_
+    // Behind the firmware's screens
+    val background = Module(new Background(io.video))
+    io.video := background.io.video_
 
     // CPU / Host communication
     // Byte queue for CPU -> Host
@@ -86,7 +86,7 @@ class HandheldBoot extends Module with Core {
         addressWidth = 32,
         dataWidth = 32,
         entries = Seq(
-            0x00.U(8.W) -> logo.io.registers,
+            0x00.U(8.W) -> background.io.registers,
             0x04.U(8.W) -> registerInterface,
             0x05.U(8.W) -> hostMemInterface,
             0x06.U(8.W) -> hostFifoInterface,

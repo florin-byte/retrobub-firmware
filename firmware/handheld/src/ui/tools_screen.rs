@@ -10,6 +10,7 @@ use super::game_screen::Key;
 use super::list::List;
 use super::games_tags::{Icon, Move, Style, Surface, Tag};
 use super::games_scan::{Error, Progress, Stage, Summary};
+use super::look;
 use super::widgets::{self, Colors, Dirty, BTN_A, BTN_B, BTN_HOME, GAP, HINT, LINE, STATUS};
 
 const ROW: i32 = 20;
@@ -383,12 +384,15 @@ impl ToolsScreen {
 
     /// Columns `x ..` of screen line `y`, as the screen has them.
     pub fn paint<P: Pixel>(&self, y: i32, x: i32, px: &mut [P], c: &Colors<P>) {
-        px.fill(c.bg);
+        widgets::clear(px, c);
         if !self.active || y < STATUS {
             return;
         }
         let span = &mut Span { y, x, px };
         let area = widgets::area(self.screen);
+        if !matches!(self.page, Page::List | Page::Folders) {
+            widgets::panel(span, c, Rect::new(area.x, area.y, area.w, area.h - HINT - 10));
+        }
         match self.page {
             Page::List => {
                 let view = self.view();
@@ -397,8 +401,13 @@ impl ToolsScreen {
                     let index = ((y - view.y + self.list.scroll()) / ROW) as usize;
                     if let Some(name) = TOOLS.get(index) {
                         let top = view.y - self.list.scroll() + index as i32 * ROW;
-                        let fg = if self.list.current() == Some(index) { c.fg_highlight } else { c.fg };
-                        span.text_fit(&FONT12, view.x + 2, view.w - 4, top + 2, name, fg, view);
+                        let selected = self.list.current() == Some(index);
+                        if let Some(style) = c.look.style() {
+                            let ink = if selected { &style.row_ink } else { &style.panel_ink };
+                            look::write(span, &FONT12, view.x + 6, view.w - 10, top + 2, name, ink, 0, view);
+                        } else {
+                            span.text_fit(&FONT12, view.x + 2, view.w - 4, top + 2, name, if selected { c.fg_highlight } else { c.fg }, view);
+                        }
                     }
                 }
                 widgets::hints(span, c, self.screen, &[(&BTN_B, "Back"), (&BTN_A, "Select")]);
@@ -410,6 +419,9 @@ impl ToolsScreen {
             }
             Page::Scan => self.paint_scan(span, c),
             Page::Folders => {
+                widgets::panel(span, c, Rect::new(area.x, area.y, area.w, LINE));
+                let view = self.folders_view();
+                widgets::panel(span, c, Rect::new(area.x, view.bottom() + GAP, area.w, LINE));
                 span.text_middle(&FONT12B, area.x, area.w, area.y, "Show these folders as lists?", c.fg, area);
                 if let Some(folders) = &self.folders {
                     let view = self.folders_view();
@@ -481,7 +493,7 @@ impl ToolsScreen {
         }
     }
 
-    fn paint_scan<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>) {
+    fn paint_scan<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
         let mut first = StackStr::<64>::new();
         let mut second = StackStr::<64>::new();
         if !self.mounted {
@@ -557,9 +569,10 @@ impl ToolsScreen {
 
     /// Lines of text in the middle of the screen, each in the middle of the widest one. They are
     /// not wrapped: a line wider than the screen is cut at both ends.
-    fn draw_text<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>, lines: &[&str]) {
+    fn draw_text<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>, lines: &[&str]) {
         let area = widgets::area(self.screen);
         let width = lines.iter().map(|l| FONT12.text_width(l)).max().unwrap_or(0);
+        let width = if c.look.backdrop() { width.min(area.w - 8) } else { width };
         let x = middle(area.x, area.w, width);
         let top = middle(area.y, area.h, lines.len() as i32 * LINE);
         let line = (span.y - top).div_euclid(LINE);
@@ -569,7 +582,11 @@ impl ToolsScreen {
     }
 
     /// One button hint in the middle, a little above the bottom.
-    fn draw_hint<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>, icon: &[u16; 12], label: &str) {
+    fn draw_hint<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>, icon: &[u16; 12], label: &str) {
+        if c.look.backdrop() {
+            widgets::hints(span, c, self.screen, &[(icon, label)]);
+            return;
+        }
         let area = widgets::area(self.screen);
         let x = middle(area.x, area.w, widgets::hint_width(label));
         widgets::hint(span, c, x, area.bottom() - HINT - 8, icon, label, self.screen);
@@ -689,9 +706,11 @@ mod tests {
     #[test]
     fn every_line_can_be_drawn() {
         let colors = Colors {
+            look: crate::ui::look::Look::Flat,
+            bg_rgb: [0; 3],
             bg: 0u8, surface: 1, surface_alt: 2, highlight: 3, border: 4, border_dim: 5, text: 6,
             text_dim: 7, text_secondary: 8, icon: 9, fg: 10, fg_highlight: 11, fg_surface: 12, fg_accent: 27,
-            logo_face: 13, logo_shadow: 14, fg_rgba: [15, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
+            logo_face: 13, logo: crate::ui::logo::PLAIN, status_rgb: [0; 3], fg_rgba: [15, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
             border_rgb: [23, 0, 0], surface_rgb: [24, 0, 0], track_rgb: [25, 0, 0], level_rgb: [26, 0, 0],
         };
         for (w, h) in [(240, 160), (360, 240), (40, 30), (0, 0)] {

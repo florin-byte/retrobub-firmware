@@ -1,30 +1,13 @@
 //! GB-343: the main menu (the logo and its four buttons), held and drawn by the firmware, as the
 //! other screens. GB-350: the "Easy" menu (a setting) has five: two large ones for what is played
 //! from the card (Games, Consoles) and three small ones under them (Cartridge, Settings, Tools).
-//! At boot it is transparent: the FPGA's boot design shows the logo's animation
-//! there, and only the buttons are drawn over it.
 
 use core::cell::RefCell;
 
-use super::draw::{Rect, Span, FONT12};
+use super::draw::{Pixel, Rect, Span, FONT12};
+use super::logo;
 use super::game_screen::Key;
-use super::widgets::{Colors, Dirty, LINE, PAD, STATUS};
-
-/// The logo: 73 x 12, leftmost pixel in bit 79 (res/logo-face.png, res/logo-shadow.png).
-pub(super) const LOGO_W: i32 = 73;
-pub(super) const LOGO_H: i32 = 12;
-pub(super) const LOGO_FACE: [u128; 12] = [
-    0xFF0000000007F8007000, 0xFF800E000007FC007000, 0xE3800E0000071C007000,
-    0xE38F8FBB3F071CE77E00, 0xFF1FCFBF7F87F8E77F00, 0xFF9CEE3C7387FCE77380,
-    0xE71FEE3873870EE77380, 0xE71C0E3873870EE77380, 0xE39C0E3873870EE77380,
-    0xE39FCFB87F87FE7F7F80, 0xE1CFC7B83F07FC3E3F00, 0x00000000000000000000,
-];
-pub(super) const LOGO_SHADOW: [u128; 12] = [
-    0x00000000000000000000, 0x00000000000000000000, 0x1C0000000000E0000000,
-    0x00000000000000000000, 0x00800000000004000000, 0x00000183000000000C00,
-    0x180000000000F0000000, 0x0003E000000000000000, 0x00000000000000000000,
-    0x00000000000000800000, 0x00100800408002414080, 0xE1CFC7B83F07FC3E3F00,
-];
+use super::widgets::{self, Colors, Dirty, LINE, PAD, STATUS};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Button {
@@ -34,6 +17,7 @@ pub enum Button {
     Cores,
     Settings,
     Tools,
+    Power,
 }
 
 /// What the firmware has to do after a button.
@@ -44,13 +28,15 @@ pub enum Action {
     Cores,
     Settings,
     Tools,
+    Power,
 }
 
 pub struct MainMenu {
     active: bool,
+    desktop: bool,
+    start_open: bool,
     screen: Rect,
-    /// At boot: nothing but the buttons is drawn, and they have all of the screen under the status bar.
-    transparent: bool,
+    logo: i32,
     /// A card is in the console.
     mounted: bool,
     /// The Easy menu, with its five buttons.
@@ -66,8 +52,10 @@ impl MainMenu {
     pub const fn new() -> Self {
         MainMenu {
             active: false,
+            desktop: false,
+            start_open: true,
             screen: Rect::new(0, 0, 0, 0),
-            transparent: true,
+            logo: logo::FULL,
             mounted: true,
             easy: false,
             focus: Button::Cart,
@@ -78,25 +66,37 @@ impl MainMenu {
 
     /// The main menu is the screen shown, or not any more. It comes back with the button that was
     /// last used.
-    pub fn set_active(&mut self, active: bool, screen: Rect, transparent: bool) {
-        if active == self.active && (!active || (screen == self.screen && transparent == self.transparent)) {
+    pub fn set_active(&mut self, active: bool, screen: Rect) {
+        if active == self.active && (!active || screen == self.screen) {
             return;
         }
+        if active && !self.active { self.start_open = true; }
         self.active = active;
         self.screen = screen;
-        self.transparent = transparent;
         self.dirty.take();
         if active {
             self.dirty.mark(0, screen.h);
         }
     }
 
-    pub fn active(&self) -> bool {
-        self.active
+    pub fn set_desktop(&mut self, desktop: bool) {
+        if self.desktop != desktop {
+            self.desktop = desktop;
+            if !desktop && self.focus == Button::Power { self.focus = Button::Cart; }
+            self.start_open = true;
+            self.mark(0, self.screen.h);
+        }
     }
 
-    pub fn transparent(&self) -> bool {
-        self.transparent
+    pub fn start(&mut self, pressed: bool, repeat: bool) {
+        if self.desktop && self.active && !self.covered && pressed && !repeat {
+            self.start_open = !self.start_open;
+            self.mark(0, self.screen.h);
+        }
+    }
+
+    pub fn active(&self) -> bool {
+        self.active
     }
 
     pub fn focus(&self) -> Button {
@@ -122,7 +122,7 @@ impl MainMenu {
         if self.mounted != mounted {
             self.mounted = mounted;
             // Easy: without a card nothing of the upper row can be used.
-            if self.easy && !mounted && matches!(self.focus, Button::Games | Button::Cores) {
+            if (self.easy || self.desktop) && !mounted && matches!(self.focus, Button::Games | Button::Cores) {
                 self.focus = Button::Cart;
             }
             let (top, bottom) = self.rows();
@@ -141,6 +141,35 @@ impl MainMenu {
     /// A button was pressed (`repeat`: it is held) or released.
     pub fn button(&mut self, key: Key, pressed: bool, repeat: bool) -> Option<Action> {
         if !self.active || self.covered || !pressed || repeat {
+            return None;
+        }
+        if self.desktop {
+            if key == Key::B {
+                if self.start_open {
+                    self.start_open = false;
+                    self.mark(0, self.screen.h);
+                }
+                return None;
+            }
+            if key == Key::A {
+                return match self.focus {
+                    Button::Games if self.mounted && self.easy => Some(Action::Games),
+                    Button::Cores if self.mounted => Some(Action::Cores),
+                    Button::Cart => Some(Action::RunCartridge),
+                    Button::Settings => Some(Action::Settings),
+                    Button::Tools => Some(Action::Tools),
+                    Button::Power => Some(Action::Power),
+                    _ => None,
+                };
+            }
+            let before = self.focus;
+            self.focus = super::desktop::next(before, key, self.easy, self.mounted);
+            if before != self.focus {
+                for which in [before, self.focus] {
+                    let r = super::desktop::focus_rect(self.screen, self.easy, which, self.start_open);
+                    self.mark(r.y, r.bottom());
+                }
+            }
             return None;
         }
         let before = self.focus;
@@ -168,6 +197,7 @@ impl MainMenu {
             return None;
         }
         match (key, self.focus) {
+            (Key::A, Button::Power) => {},
             (Key::A, Button::Games) => {}
             (Key::A, Button::Cart) => return Some(Action::RunCartridge),
             (Key::A, Button::Cores) => return Some(Action::Cores),
@@ -198,14 +228,18 @@ impl MainMenu {
         self.dirty.take().filter(|_| self.active)
     }
 
-    /// What the menu has of the screen: all of it under the status bar at boot, with space around after.
+    /// What the menu has of the screen: all of it under the status bar, with space around.
     fn area(&self) -> Rect {
-        let pad = if self.transparent { 0 } else { PAD };
-        Rect::new(pad, STATUS + pad, self.screen.w - 2 * pad, self.screen.h - STATUS - 2 * pad)
+        Rect::new(PAD, STATUS + PAD, self.screen.w - 2 * PAD, self.screen.h - STATUS - 2 * PAD)
     }
 
     /// The first line of the buttons and the line after the last.
     fn rows(&self) -> (i32, i32) {
+        if self.desktop && !self.start_open { return (4, 130); }
+        if self.desktop {
+            let menu = super::desktop::menu(self.screen);
+            return (menu.y, menu.bottom());
+        }
         let (_, small) = self.buttons();
         (self.area().y + self.area().h / 2 + 8, small.bottom())
     }
@@ -230,7 +264,7 @@ impl MainMenu {
         Rect { x: left, w: next - 4 - left, ..small }
     }
 
-    fn draw_button<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>, rect: Rect, text_top: i32, which: Button) {
+    fn draw_button<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>, rect: Rect, text_top: i32, which: Button) {
         let label = match (which, self.easy) {
             (Button::Games, _) if self.mounted => "Games",
             (Button::Games, _) => "No microSD card",
@@ -241,6 +275,7 @@ impl MainMenu {
             (Button::Cores, true) => "Consoles",
             (Button::Settings, _) => "Settings",
             (Button::Tools, _) => "Tools",
+            (Button::Power, _) => "Power",
         };
         let off = !self.mounted && (which == Button::Cores || which == Button::Games);
         let (bg, border, text) = if off {
@@ -250,23 +285,29 @@ impl MainMenu {
         } else {
             (c.surface_alt, c.border_dim, c.text_dim)
         };
+        if widgets::style_button(span, c, rect, text_top, label, !off && which == self.focus && !self.covered) {
+            return;
+        }
         span.fill(rect, bg);
         span.frame(rect, border);
         span.text_middle(&FONT12, rect.x, rect.w, text_top, label, text, rect);
     }
 
-    /// Columns `x ..` of screen line `y`, as the screen has them. `transparent`: the pixel that
-    /// shows what the FPGA draws.
-    pub fn paint<P: Copy>(&self, y: i32, x: i32, px: &mut [P], c: &Colors<P>, transparent: P) {
-        px.fill(if self.transparent { transparent } else { c.bg });
+    /// Columns `x ..` of screen line `y`, as the screen has them.
+    pub fn paint<P: Pixel>(&self, y: i32, x: i32, px: &mut [P], c: &Colors<P>) {
+        widgets::clear(px, c);
+        if self.active && self.desktop {
+            super::desktop::paint(&mut Span { y, x, px }, c, self.screen, self.easy, self.mounted,
+                self.focus, self.start_open, self.covered);
+            return;
+        }
         if !self.active || y < STATUS {
             return;
         }
         let span = &mut Span { y, x, px };
         let area = self.area();
-        if !self.transparent {
-            self.draw_logo(span, c, area);
-        }
+        let logo = self.logo_rect();
+        logo::draw(span, logo::center(self.screen.h), logo.x, logo.y, &c.logo, self.logo);
         let (tall, small) = self.buttons();
         let right = tall.w + 4;
         if self.easy {
@@ -294,40 +335,22 @@ impl MainMenu {
         }
     }
 
-    /// The logo, in the middle of the upper half, each of its pixels as large as the screen allows
-    /// (2 on a 160-line screen, 3 on a 240-line one).
-    fn draw_logo<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>, area: Rect) {
-        let scale = self.screen.h / 80;
-        if scale <= 0 {
-            return;
-        }
-        let (w, h) = (LOGO_W * scale, LOGO_H * scale);
-        // A place on half a pixel is the next pixel.
-        let top = (2 * area.y + area.h / 2 - h + 1).div_euclid(2);
-        let left = (2 * area.x + area.w - w + 1).div_euclid(2);
-        if span.y < top || span.y >= top + h {
-            return;
-        }
-        // Slint's renderer kept each of the two pictures without its empty lines (the face has
-        // none in its last line, the shadow none in its first two) and stepped through them in
-        // fixed point with 8 bits, rounded down: at a scale of 3 the step is short of a third, so
-        // the first column and the first line of a picture are 4 pixels and its last ones 2. The
-        // logo stays as it was.
-        let step = 256 / scale;
-        let source = |at: i32| (at * step) >> 8;
-        let line = span.y - top;
-        let face = if line < (LOGO_H - 1) * scale { LOGO_FACE[source(line) as usize] } else { 0 };
-        let shadow = if line >= 2 * scale { LOGO_SHADOW[(2 + source(line - 2 * scale)).min(LOGO_H - 1) as usize] } else { 0 };
-        let start = left.max(span.x);
-        let end = (left + w).min(span.x + span.px.len() as i32);
-        for x in start..end {
-            let bit = 1u128 << (79 - source(x - left).min(LOGO_W - 1));
-            // The shadow was drawn after the face: where their lines differ, it lies over it.
-            if shadow & bit != 0 {
-                span.px[(x - span.x) as usize] = c.logo_shadow;
-            } else if face & bit != 0 {
-                span.px[(x - span.x) as usize] = c.logo_face;
-            }
+    /// Where the logo is: in the middle of the upper half.
+    fn logo_rect(&self) -> Rect {
+        let area = self.area();
+        let art = logo::center(self.screen.h);
+        Rect::new((self.screen.w - art.w) / 2, area.y + (area.h / 2 - art.h) / 2, art.w, art.h)
+    }
+
+    /// How much of the logo is shown in the middle (`logo::FULL`; less while it appears, 0: it is
+    /// in the status bar).
+    pub fn set_logo(&mut self, shown: i32) {
+        if self.logo != shown {
+            self.logo = shown;
+            if self.desktop { return; }
+            let rect = self.logo_rect();
+            // Its shadow is one line below it.
+            self.mark(rect.y, rect.bottom() + 1);
         }
     }
 }
@@ -347,16 +370,18 @@ mod tests {
 
     const SCREEN: Rect = Rect::new(0, 0, 240, 160);
     const COLORS: Colors<u8> = Colors {
+        look: crate::ui::look::Look::Flat,
+        bg_rgb: [0; 3],
         bg: 1, surface: 2, surface_alt: 3, highlight: 4, border: 5, border_dim: 6, text: 7,
         text_dim: 8, text_secondary: 9, icon: 10, fg: 11, fg_highlight: 12, fg_surface: 13, fg_accent: 27,
-        logo_face: 14, logo_shadow: 15, fg_rgba: [16, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
+        logo_face: 14, logo: crate::ui::logo::PLAIN, status_rgb: [0; 3], fg_rgba: [16, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
         border_rgb: [23, 0, 0], surface_rgb: [24, 0, 0], track_rgb: [25, 0, 0], level_rgb: [26, 0, 0],
     };
 
     fn shown(mounted: bool) -> MainMenu {
         let mut m = MainMenu::new();
         m.set_mounted(mounted);
-        m.set_active(true, SCREEN, false);
+        m.set_active(true, SCREEN);
         m.take_dirty();
         m
     }
@@ -367,7 +392,7 @@ mod tests {
 
     fn line(m: &MainMenu, y: i32) -> [u8; 240] {
         let mut px = [99u8; 240];
-        m.paint(y, 0, &mut px, &COLORS, 0);
+        m.paint(y, 0, &mut px, &COLORS);
         px
     }
 
@@ -426,10 +451,10 @@ mod tests {
     fn it_comes_back_on_the_button_last_used() {
         let mut m = shown(true);
         assert_eq!(press(&mut m, &[Key::Down, Key::Right, Key::A]), Some(Action::Tools));
-        m.set_active(false, SCREEN, false);
+        m.set_active(false, SCREEN);
         assert_eq!(m.button(Key::Left, true, false), None);
         assert_eq!(m.take_dirty(), None);
-        m.set_active(true, SCREEN, false);
+        m.set_active(true, SCREEN);
         assert_eq!(m.focus(), Button::Tools);
         assert_eq!(m.take_dirty(), Some((0, 160)));
     }
@@ -448,12 +473,11 @@ mod tests {
         let m = shown(true);
         // The status bar's lines are not the menu's.
         assert!(line(&m, 15).iter().all(|&p| p == 1));
-        // The logo: 146 x 24 from (47, 42).
-        assert!(line(&m, 41).iter().all(|&p| p == 1));
-        let logo = line(&m, 42);
-        assert_eq!((logo[46], logo[47], logo[62], logo[63]), (1, 14, 14, 1));
-        assert_eq!(line(&m, 46)[53], 15);
-        assert!(line(&m, 66).iter().all(|&p| p == 1));
+        // The logo: 120 x 20 from (60, 44), and the line of its shadow.
+        assert!(line(&m, 43).iter().all(|&p| p == 1));
+        assert!(line(&m, 54)[60..180].iter().any(|&p| p == 30));
+        assert!(line(&m, 54)[..60].iter().chain(&line(&m, 54)[180..]).all(|&p| p == 1));
+        assert!(line(&m, 65).iter().all(|&p| p == 1));
         // The buttons: 106 wide from 12 and from 122; the focused one first.
         let top = line(&m, 96);
         assert_eq!((top[11], top[12], top[117], top[118], top[122], top[227], top[228]), (1, 5, 5, 1, 6, 6, 1));
@@ -464,18 +488,16 @@ mod tests {
     }
 
     #[test]
-    fn at_boot_only_the_buttons_are_drawn() {
-        let mut m = MainMenu::new();
-        m.set_active(true, SCREEN, true);
-        assert!(line(&m, 42).iter().all(|&p| p == 0));
-        let top = line(&m, 96);
-        assert_eq!((top[7], top[8], top[117], top[118], top[122], top[231], top[232]), (0, 5, 5, 0, 6, 6, 0));
-        assert_eq!((line(&m, 131)[8], line(&m, 132)[8], line(&m, 136)[8], line(&m, 157)[8], line(&m, 158)[8]), (5, 0, 6, 6, 0));
-        // Its end draws all of the menu again.
-        m.take_dirty();
-        m.set_active(true, SCREEN, false);
-        assert_eq!(m.take_dirty(), Some((0, 160)));
-        assert_eq!(line(&m, 42)[47], 14);
+    fn the_logo_in_the_status_bar_is_not_in_the_menu_too() {
+        let mut m = shown(true);
+        m.set_logo(0);
+        // Where it was, and nothing else, is drawn again.
+        assert_eq!(m.take_dirty(), Some((44, 65)));
+        for y in 16..96 {
+            assert!(line(&m, y).iter().all(|&p| p == 1));
+        }
+        m.set_logo(0);
+        assert_eq!(m.take_dirty(), None);
     }
 
     #[test]
@@ -491,23 +513,12 @@ mod tests {
     }
 
     #[test]
-    fn the_logo_is_three_times_larger_on_the_large_screen() {
+    fn the_logo_is_larger_on_the_large_screen() {
         let mut m = MainMenu::new();
-        m.set_active(true, Rect::new(0, 0, 360, 240), false);
-        let row = |m: &MainMenu, y: i32| {
-            let mut px = [0u8; 360];
-            m.paint(y, 0, &mut px, &COLORS, 0);
-            px
-        };
-        // 219 x 36 from (71, 56). As Slint scaled it: the first column is 4 pixels, the last 2.
-        assert!(row(&m, 55).iter().all(|&p| p == 1));
-        let first = row(&m, 56);
-        assert_eq!((first[70], first[71], first[94], first[95], first[96]), (1, 14, 14, 14, 1));
-        // The face's first line is 4 lines, its second 2: the shadow's first line lies over it.
-        assert_eq!((row(&m, 59)[81], row(&m, 60)[81], row(&m, 61)[81], row(&m, 62)[81]), (14, 14, 14, 15));
-        let last = row(&m, 91);
-        assert_eq!((last[71], last[288], last[289], last[290]), (15, 1, 1, 1));
-        assert!(row(&m, 92).iter().all(|&p| p == 1));
+        m.set_active(true, Rect::new(0, 0, 360, 240));
+        let logo = m.logo_rect();
+        assert_eq!((logo.x, logo.w, logo.h), (90, 180, 31));
+        assert!(logo.y > STATUS && logo.bottom() < m.buttons().0.y);
     }
 
     #[test]
@@ -520,13 +531,11 @@ mod tests {
     #[test]
     fn every_line_can_be_drawn() {
         for (w, h) in [(240, 160), (360, 240), (40, 30), (0, 0)] {
-            for transparent in [false, true] {
-                let mut m = MainMenu::new();
-                m.set_active(true, Rect::new(0, 0, w, h), transparent);
-                let mut px = vec![0u8; w as usize];
-                for y in 0..h {
-                    m.paint(y, 0, &mut px, &COLORS, 0);
-                }
+            let mut m = MainMenu::new();
+            m.set_active(true, Rect::new(0, 0, w, h));
+            let mut px = vec![0u8; w as usize];
+            for y in 0..h {
+                m.paint(y, 0, &mut px, &COLORS);
             }
         }
     }
@@ -538,9 +547,11 @@ mod easy_tests {
 
     const SCREEN: Rect = Rect::new(0, 0, 240, 160);
     const COLORS: Colors<u8> = Colors {
+        look: crate::ui::look::Look::Flat,
+        bg_rgb: [0; 3],
         bg: 1, surface: 2, surface_alt: 3, highlight: 4, border: 5, border_dim: 6, text: 7,
         text_dim: 8, text_secondary: 9, icon: 10, fg: 11, fg_highlight: 12, fg_surface: 13, fg_accent: 27,
-        logo_face: 14, logo_shadow: 15, fg_rgba: [16, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
+        logo_face: 14, logo: crate::ui::logo::PLAIN, status_rgb: [0; 3], fg_rgba: [16, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
         border_rgb: [23, 0, 0], surface_rgb: [24, 0, 0], track_rgb: [25, 0, 0], level_rgb: [26, 0, 0],
     };
 
@@ -548,7 +559,7 @@ mod easy_tests {
         let mut m = MainMenu::new();
         m.set_easy(true);
         m.set_mounted(mounted);
-        m.set_active(true, SCREEN, false);
+        m.set_active(true, SCREEN);
         m.take_dirty();
         m
     }
@@ -559,7 +570,7 @@ mod easy_tests {
 
     fn line(m: &MainMenu, y: i32) -> [u8; 240] {
         let mut px = [99u8; 240];
-        m.paint(y, 0, &mut px, &COLORS, 0);
+        m.paint(y, 0, &mut px, &COLORS);
         px
     }
 
@@ -627,10 +638,10 @@ mod easy_tests {
     fn it_comes_back_on_the_button_last_used() {
         let mut m = shown(true);
         assert_eq!(press(&mut m, &[Key::Right, Key::Down, Key::A]), Some(Action::Tools));
-        m.set_active(false, SCREEN, false);
+        m.set_active(false, SCREEN);
         assert_eq!(m.button(Key::Left, true, false), None);
         assert_eq!(m.take_dirty(), None);
-        m.set_active(true, SCREEN, false);
+        m.set_active(true, SCREEN);
         assert_eq!(m.focus(), Button::Tools);
         assert_eq!(m.take_dirty(), Some((0, 160)));
     }
@@ -649,12 +660,7 @@ mod easy_tests {
         let m = shown(true);
         // The status bar's lines are not the menu's.
         assert!(line(&m, 15).iter().all(|&p| p == 1));
-        // The logo: 146 x 24 from (47, 42).
-        assert!(line(&m, 41).iter().all(|&p| p == 1));
-        let logo = line(&m, 42);
-        assert_eq!((logo[46], logo[47], logo[62], logo[63]), (1, 14, 14, 1));
-        assert_eq!(line(&m, 46)[53], 15);
-        assert!(line(&m, 66).iter().all(|&p| p == 1));
+        assert!(line(&m, 54)[60..180].iter().any(|&p| p == 30));
         // The tall buttons: 106 wide from 12 and from 122; the focused one first.
         let top = line(&m, 96);
         assert_eq!((top[11], top[12], top[117], top[118], top[122], top[227], top[228]), (1, 5, 5, 1, 6, 6, 1));
@@ -692,10 +698,10 @@ mod easy_tests {
             for transparent in [false, true] {
                 let mut m = MainMenu::new();
                 m.set_easy(true);
-                m.set_active(true, Rect::new(0, 0, w, h), transparent);
+                m.set_active(true, Rect::new(0, 0, w, h));
                 let mut px = vec![0u8; w as usize];
                 for y in 0..h {
-                    m.paint(y, 0, &mut px, &COLORS, 0);
+                    m.paint(y, 0, &mut px, &COLORS);
                 }
             }
         }

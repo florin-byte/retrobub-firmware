@@ -38,3 +38,17 @@ Keep the over-aligned value off the stack of the named function:
 
 `host_tests/ui` cannot find this: it runs on the PC, with another compiler
 back end and another ABI.
+
+# Drawing code and the instruction cache
+
+`firmware/handheld/draw_order.ld` puts the functions that draw the screens side by side in the
+flash, so that the speed of the menus does not change with every build. After a change of the
+drawing code:
+
+```
+python3 scripts/rev2/check_draw_order.py <target dir>/xtensa-esp32s3-espidf/release/handheld
+```
+
+It prints, for the Consoles and the Games screen, how many sets of the cache have more code than
+they can hold, and exits with 1 if there are more than four. A new function that runs for every line goes
+into both files.

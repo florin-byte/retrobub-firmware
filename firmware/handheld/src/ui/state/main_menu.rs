@@ -9,7 +9,7 @@ use super::UiState;
 /// GB-343: what the main menu (`main_menu_screen.rs`) asks for after a button.
 pub(crate) fn carry_out(state: &'static RefCell<UiState>, action: Option<Action>) {
     match action {
-        None => {}
+        None | Some(Action::Power) => {} // The router handles the shared power menu.
         Some(Action::RunCartridge) => {
             state.borrow_mut().game_cartridge = true;
             state.borrow_mut().game_from_games = false;

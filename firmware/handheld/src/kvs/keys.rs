@@ -71,6 +71,9 @@ pub static UI_THEME: KvsKey<i32> = KvsKey::new_with_default("ui-theme", 0);
 /// and Consoles on the main menu, the consoles as pictures).
 pub static MENU_STYLE: KvsKey<i32> = KvsKey::new_with_default("menu-style", 0);
 
+/// GB-437: where the logo of the main menu is: `ui::logo::Place`.
+pub static MENU_LOGO: KvsKey<i32> = KvsKey::new_with_default("menu-logo", 0);
+
 /// GB-435: how the lists of the Games screen look: index into `ui::games_tags::Style::NAMES`.
 pub static LISTS_STYLE: KvsKey<i32> = KvsKey::new_with_default("lists-style", 0);
 
@@ -96,6 +99,9 @@ pub static DEEP_SLEEP: KvsKey<bool> = KvsKey::new_with_default("deep-sleep", fal
 
 /// Screen dim inactivity timeout (0 = 1m, 1 = 3m, 2 = 5m, 3 = Never).
 pub static DIM_TIMEOUT: KvsKey<i32> = KvsKey::new_with_default("dim-timeout", 0);
+
+/// The wallpaper: the name of a JPEG in /sdcard/wallpaper (empty or unset: none).
+pub static WALLPAPER: KvsKey<String> = KvsKey::new("wallpaper");
 
 pub fn flush_all() {
     WL_NAME.flush();
@@ -128,8 +134,10 @@ pub fn flush_all() {
     TIME_24H.flush();
     UI_THEME.flush();
     MENU_STYLE.flush();
+    MENU_LOGO.flush();
     LISTS_STYLE.flush();
     DOCK_USE_BUILTIN_SCREEN.flush();
     DEEP_SLEEP.flush();
     DIM_TIMEOUT.flush();
+    WALLPAPER.flush();
 }

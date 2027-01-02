@@ -4,15 +4,9 @@ use esp_idf_svc::hal::units::Hertz;
 
 use crate::device::{drivers::fpga, Device};
 
-pub const REG_LOGO_BASE: u32 = 0x0000_0000;
-pub const REG_LOGO_ANIM: u32 = REG_LOGO_BASE | 0x0;
-pub const REG_LOGO_Y: u32 = REG_LOGO_BASE | 0x4;
-/// Colors of the logo animation, 0xRRGGBB (boot designs without them ignore the writes):
-/// background, logo face, logo shadow, and the brightest color of the glow across the face.
-pub const REG_LOGO_BG: u32 = REG_LOGO_BASE | 0x8;
-pub const REG_LOGO_FACE: u32 = REG_LOGO_BASE | 0xC;
-pub const REG_LOGO_SHADOW: u32 = REG_LOGO_BASE | 0x10;
-pub const REG_LOGO_GLOW: u32 = REG_LOGO_BASE | 0x14;
+/// Colors of the boot design, 0xRRGGBB: its background, then the three of the logo it had up to v0.9.0 (now
+/// writes to them do nothing).
+pub const REG_COLORS: [u32; 4] = [0x8, 0xC, 0x10, 0x14];
 
 pub const REG_BASE: u32 = 0x0400_0000;
 pub const MEM_BASE: u32 = 0x0500_0000;

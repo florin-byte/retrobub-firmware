@@ -33,6 +33,11 @@ pub trait CoreHandler {
     /// Called before saving a file. May override the core's file size.
     fn get_file_size(&mut self, id: u16) -> Option<u32>;
 
+    /// Whether `on_after_file_save` adds something to the save of this game (a clock).
+    fn adds_to_save(&self) -> bool {
+        false
+    }
+
     /// Called after file is written, to write any additional data.
     ///
     /// Implementations that append data must leave `file` positioned at the end

@@ -18,6 +18,7 @@ use core::cell::RefCell;
 
 use super::console_art;
 use super::draw::{Pixel, Rect, Span, StackStr, FONT10, FONT12, FONT12B};
+use super::look;
 use super::game_screen::Key;
 use super::list::{marquee, List, MARQUEE_STEP_MS};
 pub use super::widgets::Colors;
@@ -241,6 +242,7 @@ pub struct CoresScreen {
     dirty: Option<(i32, i32)>,
     /// GB-349: the Easy menu: the cores as a row of consoles.
     easy: bool,
+    boxed: bool,
     /// GB-434: the places for the pictures of the selected console and of its two neighbors.
     pictures: Vec<Slot>,
     /// There was no memory for any place: the general picture is drawn.
@@ -285,6 +287,7 @@ impl CoresScreen {
             marquee_at: (0, 0),
             dirty: None,
             easy: false,
+            boxed: false,
             pictures: Vec::new(),
             no_room: false,
             leaving: false,
@@ -480,8 +483,9 @@ impl CoresScreen {
     }
 
     /// The lines of the pictures, end exclusive.
-    fn picture_lines(&self) -> (i32, i32) {
-        let top = self.plate().y + 9;
+    pub(crate) fn picture_lines(&self) -> (i32, i32) {
+        let plate = self.plate();
+        let top = plate.y + (plate.h - console_art::H * self.scale()) / 2;
         (top, top + console_art::H * self.scale())
     }
 
@@ -1092,7 +1096,7 @@ impl CoresScreen {
 
     /// Columns `x ..` of screen line `y`, as the screen has them.
     pub fn paint<P: Pixel>(&self, y: i32, x: i32, px: &mut [P], c: &Colors<P>) {
-        px.fill(c.bg);
+        widgets::clear(px, c);
         if !self.active || y < STATUS {
             return;
         }
@@ -1106,11 +1110,12 @@ impl CoresScreen {
         }
     }
 
-    fn draw_container<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>, list: &List, row: i32) {
+    fn draw_container<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>, list: &List, row: i32) {
         widgets::list_frame(span, c, self.container(), self.view(), list, row);
     }
 
-    fn draw_hints<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>, hints: &[(&[u16; 12], &str)]) {
+    #[inline(never)]
+    fn draw_hints<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>, hints: &[(&[u16; 12], &str)]) {
         widgets::hints(span, c, self.screen, hints);
     }
 
@@ -1125,22 +1130,26 @@ impl CoresScreen {
     /// A box with one line of text in the middle of the screen, no wider than `max`.
     /// A message in a box in the middle of the screen. GB-380: one line of the box for each line
     /// of the message ("More than 100 items in directory:" and what that means).
-    fn draw_box<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>, text: &str, max: i32) {
+    fn draw_box<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>, text: &str, max: i32) {
         let widest = text.lines().map(|line| FONT12.text_width(line)).max().unwrap_or(0);
         let lines = text.lines().count().max(1) as i32;
         let rect = self.centered((widest + 16).min(max), lines * LINE + 16);
         if !rect.has_line(span.y) {
             return;
         }
-        span.panel(rect, c.surface, c.border);
+        widgets::overlay(span, c, rect);
         for (index, line) in text.lines().enumerate() {
             span.text_middle(&FONT12, rect.x + 8, rect.w - 16, rect.y + 8 + index as i32 * LINE, line, c.fg_surface, rect);
         }
     }
 
-    fn draw_list<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>) {
+    #[inline(never)]
+    fn draw_list<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
         if self.cores.is_empty() {
             self.draw_box(span, c, "Loading...", i32::MAX);
+            if c.look.backdrop() {
+                return;
+            }
         }
         self.draw_container(span, c, &self.core_list, CORE_ROW);
         let view = self.view();
@@ -1150,23 +1159,27 @@ impl CoresScreen {
                 let top = view.y - self.core_list.scroll() + index as i32 * CORE_ROW + 2;
                 let selected = self.core_list.current() == Some(index);
                 let (name, _) = self.columns_exact(core);
-                let name_x = view.x + 2;
+                let name_x = view.x + if c.look.style().is_some() { 6 } else { 2 };
                 let author_x = (name_x as f32 + name + 6.0).round() as i32;
                 let author_w = view.right() - 2 - author_x;
                 let name_w = name as i32;
-                let fg = if selected { c.fg_highlight } else { c.fg };
+                let fg = c.look.style().filter(|_| selected).map_or(if selected { c.fg_highlight } else { c.fg }, |s| look::rgb(s.row_ink.text));
                 let at = if selected { self.marquee_at } else { (0, 0) };
-                if at.0 > 0 {
-                    let clip = Rect::new(name_x, top, name_w, LINE).intersect(&view);
-                    span.text(&FONT12, name_x - at.0, top, &core.name, fg, clip);
-                } else {
-                    span.text_fit(&FONT12, name_x, name_w, top, &core.name, fg, view);
-                }
-                if at.1 > 0 {
-                    let clip = Rect::new(author_x, top, author_w, LINE).intersect(&view);
-                    span.text(&FONT12, author_x - at.1, top, &core.author, c.text_secondary, clip);
-                } else {
-                    span.text_right(&FONT12, author_x, author_w, top, &core.author, c.text_secondary, view);
+                for (by, shadow) in [(1, true), (0, false)] {
+                    let Some(color) = (if shadow { widgets::row_shadow(c).filter(|_| selected) } else { Some(fg) }) else { continue };
+                    if at.0 > 0 {
+                        let clip = Rect::new(name_x, top, name_w, LINE).intersect(&view);
+                        span.text(&FONT12, name_x - at.0 + by, top + by, &core.name, color, clip);
+                    } else {
+                        span.text_fit(&FONT12, name_x + by, name_w, top + by, &core.name, color, view);
+                    }
+                    let author_fg = if shadow || (selected && c.look.style().is_some()) { color } else { c.text_secondary };
+                    if at.1 > 0 {
+                        let clip = Rect::new(author_x, top, author_w, LINE).intersect(&view);
+                        span.text(&FONT12, author_x - at.1 + by, top + by, &core.author, author_fg, clip);
+                    } else {
+                        span.text_right(&FONT12, author_x + by, author_w, top + by, &core.author, author_fg, view);
+                    }
                 }
             }
         }
@@ -1181,8 +1194,15 @@ impl CoresScreen {
     /// The plate under the selected console's picture.
     fn plate(&self) -> Rect {
         let (area, s) = (self.area(), self.scale());
-        let (w, h) = (console_art::W * s + 20, console_art::H * s + 18);
-        Rect::new(area.x + (area.w - w) / 2, area.y + 2, w, h)
+        // GB-437: with a box under the name too, both are a little smaller and higher.
+        let (top, over) = if self.boxed { (0, 14) } else { (2, 18) };
+        let (w, h) = (console_art::W * s + 20, console_art::H * s + over);
+        Rect::new(area.x + (area.w - w) / 2, area.y + top, w, h)
+    }
+
+    /// GB-437: the background is not plain: the name of a console has a box.
+    pub fn set_boxed(&mut self, boxed: bool) {
+        self.boxed = boxed;
     }
 
     /// The picture of the console at `index`, in the middle of the place with its top left corner at
@@ -1220,47 +1240,92 @@ impl CoresScreen {
     }
 
     /// GB-349: the consoles of the Easy menu.
+    #[inline(never)]
     fn draw_consoles<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
         let area = self.area();
         if self.cores.is_empty() {
             let w = FONT12.text_width("Loading...") + 24;
             let rect = self.centered(w, LINE + 12);
-            span.pill(rect, 8, c.surface);
+            if c.look.style().is_some() {
+                widgets::overlay(span, c, rect);
+            } else {
+                span.pill(rect, 8, c.surface);
+            }
             span.text_middle(&FONT12, rect.x, rect.w, rect.y + 6, "Loading...", c.fg_surface, rect);
             return;
         }
+        widgets::pill_hints(span, c, self.screen, &[("B", "Back")], &[("A", "Games")]);
         let (count, s) = (self.cores.len(), self.scale());
         let current = self.core_list.current().unwrap_or(0).min(count - 1);
         let plate = self.plate();
-        let top = plate.y + 9;
+        let top = plate.y + (plate.h - console_art::H * s) / 2;
+        let core = &self.cores[current];
+        let line = self.console_line(current);
+        let name = plate.bottom() + 5;
+        let (style, caption) = (c.look.style(), c.look.caption(c));
+        // The box under the name: one of its own, or the card of the picture, which it makes larger.
+        let wide = FONT12B.text_width(&core.name).max(FONT10.text_width(line.as_str())) + 16;
+        let named = wide.max(plate.w + 24).min(area.w - 40);
+        let named = Rect::new(area.x + (area.w - named) / 2, name - 3, named, LINE + FONT10.line_height + 3);
+        let card = if style.is_some() && caption.is_none() { Rect::new(named.x, plate.y, named.w, named.bottom() - plate.y) } else { plate };
+        // How far the neighbors are from it, and how far up their own cards begin.
+        let away = if style.is_some() { 28 } else { 14 };
         // The neighbors, faded, as far as the screen shows them.
         if count > 1 {
-            for (index, x) in [((current + count - 1) % count, plate.x - 14 - console_art::W * s), ((current + 1) % count, plate.right() + 14)] {
+            for (index, x) in [((current + count - 1) % count, card.x - away - console_art::W * s), ((current + 1) % count, card.right() + away)] {
                 if count > 2 || index != current && (x > plate.x) == (index > current) {
-                    self.draw_console(span, index, x, top, true, self.screen);
+                    if let Some(style) = style {
+                        let side = Rect::new(x - 6, top + 2, console_art::W * s + 12, console_art::H * s - 4);
+                        look::draw(span, side, &look::Paint { edge: None, ..style.card });
+                        self.draw_console(span, index, x, top, false, side);
+                    } else {
+                        self.draw_console(span, index, x, top, true, self.screen);
+                    }
                 }
             }
             // An arrow at each side of the plate.
             let middle = plate.y + plate.h / 2;
             let d = (span.y - middle).abs();
-            if d < 4 {
+            if let (Some(style), true) = (style, d < 5) {
+                span.fill(Rect::new(card.x - 13 + d, span.y, 5 - d, 1), look::rgb(style.arrow));
+                span.fill(Rect::new(card.right() + 8, span.y, 5 - d, 1), look::rgb(style.arrow));
+            } else if d < 4 {
                 span.fill(Rect::new(plate.x - 9 + d, span.y, 2, 1), c.text_dim);
                 span.fill(Rect::new(plate.right() + 7 - d, span.y, 2, 1), c.text_dim);
             }
         }
-        span.pill(plate, 10, c.surface);
+        match style {
+            Some(style) => look::draw(span, card, &style.card),
+            None => span.pill(plate, 10, c.surface),
+        }
         self.draw_console(span, current, plate.x + 10, top, false, plate);
-        let core = &self.cores[current];
-        let name = plate.bottom() + 5;
-        span.text_middle(&FONT12B, area.x, area.w, name, &core.name, c.fg, area);
-        span.text_middle(&FONT10, area.x, area.w, name + LINE - 1, self.console_line(current).as_str(), c.text_secondary, area);
+        if let Some((paint, _)) = &caption {
+            look::draw(span, named, paint);
+        }
+        let text = if style.is_some() { Rect::new(named.x + 6, area.y, named.w - 12, area.h) } else { area };
+        if let Some((_, Some(ink))) = &caption {
+            look::write(span, &FONT12B, text.x, text.w, name - 1, &core.name, ink, 1, area);
+            look::write(span, &FONT10, text.x, text.w, name + LINE - 2, line.as_str(), ink, 1, area);
+        } else {
+            span.text_middle(&FONT12B, text.x, text.w, name, &core.name, c.fg, area);
+            span.text_middle(&FONT10, text.x, text.w, name + LINE - 1, line.as_str(), c.text_secondary, area);
+        }
         // Where the console is in the row: a dot per console, or its number when they are many.
-        let dots = name + LINE + FONT10.line_height + 3;
+        let dots = if self.boxed { named.bottom() + 5 } else { name + LINE + FONT10.line_height + 3 };
+        if let (true, Some(paint)) = (self.boxed, style.map_or(c.look.panel(c), |s| s.dots)) {
+            let w = if count <= 16 { count as i32 * 6 + 5 } else { 56 };
+            look::draw(span, Rect::new(area.x + (area.w - w) / 2, dots - 3, w, 9), &paint);
+        }
         if count <= 16 {
             if (dots..dots + 3).contains(&span.y) {
                 let left = area.x + (area.w - (count as i32 * 6 - 3)) / 2;
                 for i in 0..count {
-                    span.fill(Rect::new(left + i as i32 * 6, dots, 3, 3), if i == current { c.text } else { c.border_dim });
+                    span.fill(Rect::new(left + i as i32 * 6, dots, 3, 3), match (style, i == current) {
+                        (Some(style), true) => look::rgb(style.dot_on),
+                        (Some(style), false) => look::rgb(style.dot),
+                        (None, true) => c.text,
+                        (None, false) => c.border_dim,
+                    });
                 }
             }
         } else {
@@ -1269,18 +1334,19 @@ impl CoresScreen {
             let _ = write!(place, "{} / {}", current + 1, count);
             span.text_middle(&FONT10, area.x, area.w, dots - 3, place.as_str(), c.text_secondary, area);
         }
-        widgets::pill_hints(span, c, self.screen, &[("B", "Back")], &[("A", "Games")]);
     }
 
-    fn draw_detail<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>) {
+    #[inline(never)]
+    fn draw_detail<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
         let area = self.area();
         let (name, author) = self.cores.get(self.selected).map_or(("", ""), |core| (core.name.as_str(), core.author.as_str()));
         // Two lines between two equal spaces, then the two buttons.
         let space = (area.h - 4 * GAP - 2 * LINE - 2 * BUTTON) as f32 / 2.0;
         let top = (area.y as f32 + space + GAP as f32).round() as i32;
         let labels = FONT12B.text_width("Name:").max(FONT12B.text_width("Author:"));
-        let values = FONT12.text_width(name).max(FONT12.text_width(author)).min(area.w - labels - 8);
+        let values = FONT12.text_width(name).max(FONT12.text_width(author)).min(area.w - labels - if c.look.backdrop() { 16 } else { 8 });
         let x = (area.x as f32 + (area.w - labels - 8 - values) as f32 / 2.0).round() as i32;
+        widgets::panel(span, c, Rect::new(area.x, top - 4, area.w, 2 * LINE + 8));
         for (line, (label, value)) in [("Name:", name), ("Author:", author)].into_iter().enumerate() {
             let y = top + line as i32 * LINE;
             span.text(&FONT12B, x + labels - FONT12B.text_width(label), y, label, c.fg, area);
@@ -1294,14 +1360,19 @@ impl CoresScreen {
             let focused = (index == 1) == self.detail_back;
             let (fill, border, color) =
                 if focused { (c.surface, c.border, c.text) } else { (c.surface_alt, c.border_dim, c.text_dim) };
+            if widgets::style_button(span, c, rect, rect.y + (BUTTON - LINE) / 2, text, focused) {
+                continue;
+            }
             span.panel(rect, fill, border);
             span.text_middle(&FONT12, rect.x, rect.w, rect.y + (BUTTON - LINE) / 2, text, color, rect);
         }
     }
 
-    fn draw_files<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>) {
+    #[inline(never)]
+    fn draw_files<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
         let area = self.area();
-        span.text(&FONT12, area.x, area.y, &self.path, c.fg, area);
+        widgets::panel(span, c, Rect::new(area.x, area.y, area.w, LINE));
+        span.text(&FONT12, area.x + if c.look.backdrop() { 4 } else { 0 }, area.y, &self.path, c.fg, area);
         self.draw_container(span, c, &self.file_list, FILE_ROW);
         let view = self.view();
         if view.has_line(span.y) {
@@ -1316,7 +1387,7 @@ impl CoresScreen {
                 }
                 let name = self.files.name(index);
                 let (x, width) = (view.x + 12, self.name_width());
-                let fg = if selected { c.fg_highlight } else { c.fg };
+                let fg = c.look.style().filter(|_| selected).map_or(if selected { c.fg_highlight } else { c.fg }, |s| look::rgb(s.row_ink.text));
                 if selected && self.marquee_at.0 > 0 {
                     let clip = Rect::new(x, top, width, FILE_ROW).intersect(&view);
                     span.text(&FONT12, x - self.marquee_at.0, top, name, fg, clip);
@@ -1332,9 +1403,12 @@ impl CoresScreen {
             // The Slint list had an empty first child, which takes a gap of its own.
             let rect = self.centered(item_w + 16, 8 + GAP + 2 * BUTTON + GAP + 8);
             if rect.has_line(span.y) {
-                span.panel(rect, c.surface, c.border);
+                widgets::overlay(span, c, rect);
                 for (index, text) in ASK.iter().enumerate() {
                     let item = Rect::new(rect.x + 8, rect.y + 8 + GAP + index as i32 * (BUTTON + GAP), item_w, BUTTON);
+                    if widgets::style_button(span, c, item, item.y + (BUTTON - LINE) / 2, text, index == focused) {
+                        continue;
+                    }
                     if index == focused {
                         span.frame(item, c.border);
                     }
@@ -1351,11 +1425,14 @@ impl CoresScreen {
         }
     }
 
-    fn draw_error<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>) {
+    #[inline(never)]
+    fn draw_error<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
         let area = self.area();
+        widgets::panel(span, c, Rect::new(area.x, area.y, area.w, area.h - HINT - GAP));
         span.text_middle(&FONT12B, area.x, area.w, area.y, "Core Error", c.fg, area);
         // The message, wrapped, in the middle of what is left above the hint.
-        let space = Rect::new(area.x, area.y + LINE + GAP, area.w, area.h - LINE - HINT - 2 * GAP);
+        let inset = if c.look.backdrop() { 4 } else { 0 };
+        let space = Rect::new(area.x + inset, area.y + LINE + GAP, area.w - 2 * inset, area.h - LINE - HINT - 2 * GAP);
         let mut lines = 0;
         let mut rest = self.error.as_str();
         while !rest.is_empty() {
@@ -1755,9 +1832,11 @@ mod tests {
     #[test]
     fn every_line_is_drawn_inside_the_screen() {
         let colors = Colors {
+            look: crate::ui::look::Look::Flat,
+            bg_rgb: [0; 3],
             bg: 0u8, surface: 1, surface_alt: 2, highlight: 3, border: 4, border_dim: 5, text: 6, text_dim: 7,
             text_secondary: 8, icon: 9, fg: 10, fg_highlight: 11, fg_surface: 12, fg_accent: 27,
-            logo_face: 13, logo_shadow: 14, fg_rgba: [15, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
+            logo_face: 13, logo: crate::ui::logo::PLAIN, status_rgb: [0; 3], fg_rgba: [15, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
             border_rgb: [23, 0, 0], surface_rgb: [24, 0, 0], track_rgb: [25, 0, 0], level_rgb: [26, 0, 0],
         };
         let mut s = in_files(300);

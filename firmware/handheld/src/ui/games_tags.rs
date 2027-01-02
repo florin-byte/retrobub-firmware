@@ -4,6 +4,7 @@
 
 use core::fmt::Write as _;
 
+use super::look;
 use super::draw::{Pixel, Rect, Span, StackStr, FONT10, FONT12, FONT12B};
 use super::widgets::{Colors, LINE};
 
@@ -274,6 +275,7 @@ impl Surface {
         if !view.has_line(span.y) {
             return;
         }
+        super::widgets::panel(span, c, view);
         if self.height > self.visible {
             let h = (self.visible * self.visible / self.height).max(10);
             let top = view.y + self.scroll * (self.visible - h) / (self.height + 1 - self.visible).max(1);
@@ -299,9 +301,17 @@ impl Surface {
     fn paint_tag<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>, view: Rect, rect: Rect, tag: &Tag, on: bool, here: bool) {
         let tiles = self.style == Style::Tiles;
         let (rows, [r, g, b]) = tag.icon.look();
-        let hue = P::from_rgb(r, g, b);
-        let (fill, fg) = if on { (c.logo_face, c.fg_accent) } else { (c.surface, c.fg_surface) };
-        span.pill(rect, if tiles { 6 } else { 9 }, fill);
+        let hue = c.look.style().filter(|s| s.mono).map_or_else(|| P::from_rgb(r, g, b), |s| look::rgb(s.row.fill[1]));
+        let (fill, mut fg) = if on { (c.logo_face, c.fg_accent) } else { (c.surface, c.fg_surface) };
+        if let Some(style) = c.look.style() {
+            let paint = if on { style.row } else { look::Paint { edge: None, lid: None, ..style.card } };
+            look::draw(span, rect, &look::Paint { alpha: 255, shadow: None, ..paint });
+            if on {
+                fg = look::rgb(style.row_ink.text);
+            }
+        } else {
+            span.pill(rect, if tiles { 6 } else { 9 }, fill);
+        }
         if tiles && !on {
             span.pill(Rect::new(rect.x, rect.y, 4, rect.h), 2, hue);
         }
@@ -320,7 +330,11 @@ impl Surface {
                 span.text(&FONT10, rect.x + NAME, rect.y + 13, text.as_str(), if on { fg } else { c.text_secondary }, view);
             }
         }
-        span.text_fit(font, rect.x + NAME, room, top, &tag.name, fg, view);
+        if let Some(style) = c.look.style().filter(|_| on) {
+            look::write(span, font, rect.x + NAME, room, top, &tag.name, &style.row_ink, 0, view);
+        } else {
+            span.text_fit(font, rect.x + NAME, room, top, &tag.name, fg, view);
+        }
         if here && !on {
             span.fill(Rect::new(rect.x + 9, rect.bottom() - 1, rect.w - 18, 2), c.logo_face);
         }

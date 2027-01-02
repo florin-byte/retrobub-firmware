@@ -25,6 +25,11 @@ impl Argb1555 {
         )
     }
 
+    /// A pixel from its raw 16 bits, as `as_u16` gives them.
+    pub const fn from_raw(raw: u16) -> Self {
+        Self(raw)
+    }
+
     /// Return the red component in the range 0..=255
     pub fn red(self) -> u8 {
         ((self.0 & Self::R_MASK) >> 7) as u8

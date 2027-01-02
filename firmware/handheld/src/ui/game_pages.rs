@@ -12,7 +12,7 @@
 
 use core::cell::RefCell;
 
-use super::draw::{Rect, Span, FONT12};
+use super::draw::{Pixel, Rect, Span, FONT12};
 use super::game_screen::Key;
 use super::widgets::{Colors, Dirty, LINE};
 
@@ -337,7 +337,7 @@ impl GamePages {
 
     /// A piece of line `y` of what is shown: `px[0]` is column `x`. Where nothing is shown the line
     /// is `transparent`.
-    pub fn paint<P: Copy>(&self, y: i32, x: i32, px: &mut [P], c: &Colors<P>, transparent: P) {
+    pub fn paint<P: Pixel>(&self, y: i32, x: i32, px: &mut [P], c: &Colors<P>, transparent: P) {
         px.fill(transparent);
         if !self.active {
             return;
@@ -379,7 +379,7 @@ impl GamePages {
         }
     }
 
-    fn draw_link<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>) {
+    fn draw_link<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
         let area = self.area;
         if !area.has_line(span.y) {
             return;
@@ -392,7 +392,7 @@ impl GamePages {
     }
 
     /// The list of partners covers the page.
-    fn draw_partners<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>, labels: &[String], focus: usize) {
+    fn draw_partners<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>, labels: &[String], focus: usize) {
         let area = self.area;
         if !area.has_line(span.y) {
             return;
@@ -404,7 +404,7 @@ impl GamePages {
         rows(span, c, self.partners_list(), labels.iter().map(String::as_str), labels.len(), focus, self.screen);
     }
 
-    fn draw_room<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>) {
+    fn draw_room<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
         let Some(room) = &self.room else { return };
         let rect = self.room_rect();
         if !rect.has_line(span.y) {
@@ -422,7 +422,7 @@ impl GamePages {
         }
     }
 
-    fn draw_loading<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>) {
+    fn draw_loading<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
         let rect = self.loading_rect();
         if !rect.has_line(span.y) {
             return;
@@ -442,7 +442,7 @@ fn half(twice: i32) -> i32 {
 
 /// The entries of a list inside `list`, the last one at its bottom. A list with more entries than
 /// fit shows those around the focused one, from the top.
-fn rows<'a, P: Copy>(
+fn rows<'a, P: Pixel>(
     span: &mut Span<P>,
     c: &Colors<P>,
     list: Rect,
@@ -489,6 +489,8 @@ mod tests {
     const SCREEN: Rect = Rect::new(0, 0, 240, 160);
     const AREA: Rect = Rect::new(0, 16, 240, 144);
     const COLORS: Colors<u8> = Colors {
+        look: crate::ui::look::Look::Flat,
+        bg_rgb: [0; 3],
         bg: 1,
         surface: 2,
         surface_alt: 3,
@@ -503,7 +505,7 @@ mod tests {
         fg_highlight: 12,
         fg_surface: 13, fg_accent: 27,
         logo_face: 14,
-        logo_shadow: 15,
+        logo: crate::ui::logo::PLAIN, status_rgb: [0; 3],
         fg_rgba: [16, 0, 0, 255],
         status_bg: 20,
         status_fg: 21,

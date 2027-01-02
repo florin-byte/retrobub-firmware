@@ -45,6 +45,8 @@ mod settings {
         SystemDatetime {
             name: &'static str,
         },
+        /// GB-436: none, or a picture of the card's `wallpaper` folder.
+        Wallpaper,
         Subpage {
             name: &'static str,
             page: &'static Page,
@@ -108,11 +110,17 @@ mod settings {
             Entry::List {
                 name: "Theme",
                 key: &keys::UI_THEME,
-                choices: crate::ui::state::THEME_NAMES,
+                choices: crate::ui::themes::THEME_NAMES,
             },
             Entry::Checkbox {
                 name: "Dark Mode",
                 key: &keys::DARK_MODE,
+            },
+            Entry::Wallpaper,
+            Entry::List {
+                name: "Menu Logo",
+                key: &keys::MENU_LOGO,
+                choices: crate::ui::logo::Place::NAMES,
             },
             Entry::List {
                 name: "Menu",
@@ -243,6 +251,13 @@ impl UiState {
         crate::link::log_memory("settings");
     }
 
+    /// GB-436: a value of the page has changed by itself.
+    pub(crate) fn settings_read_again(&self) {
+        if settings_screen::with(|s| s.active()) {
+            settings_screen::with(|s| s.set_rows(rows(self.settings.page), None));
+        }
+    }
+
     pub(super) fn on_settings_enter(&mut self) {
         self.settings.stack.clear();
         self.set_settings_page(&settings::PAGE_ROOT, 0);
@@ -317,10 +332,15 @@ fn rows(page: &'static Page) -> Vec<Row> {
                 let mut selected = key.get().unwrap();
                 let choices = if std::ptr::eq(*key, &crate::kvs::keys::UI_THEME) {
                     let choices = super::theme_names();
+                    selected = crate::ui::themes::theme_place(selected);
                     if !(0..choices.len() as i32).contains(&selected) { selected = 0; }
                     choices
                 } else { *choices };
                 row(name, Kind::List(Choices::Fixed(choices), selected))
+            }
+            settings::Entry::Wallpaper => {
+                let (choices, index) = super::wallpaper::choices();
+                row("Wallpaper", Kind::List(Choices::Read(choices), index))
             }
             settings::Entry::SystemDatetime { name } => {
                 let dt = localtime::to_local(OffsetDateTime::now_utc());
@@ -368,8 +388,12 @@ fn changed(page: &'static Page, index: usize, value: Value) -> SettingsAction {
                 key.set(&on);
             }
         }
+        (settings::Entry::Wallpaper, Value::Int(choice)) => super::wallpaper::choose(choice),
         (settings::Entry::Checkbox { key, .. }, Value::Bool(on)) => key.set(&on),
-        (settings::Entry::List { key, .. }, Value::Int(choice)) => key.set(&choice),
+        (settings::Entry::List { key, .. }, Value::Int(choice)) => {
+            let theme = std::ptr::eq(*key, &crate::kvs::keys::UI_THEME);
+            key.set(&if theme { crate::ui::themes::theme_at(choice) } else { choice })
+        }
         (settings::Entry::SystemDatetime { .. }, Value::Date(date)) => match primitive_datetime(&date) {
             Ok(dt) => Device::lock().set_datetime(localtime::local_to_utc(dt)),
             Err(_) => log::warn!("Invalid date"),

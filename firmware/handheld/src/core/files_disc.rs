@@ -34,6 +34,7 @@ static DISC_MAX_US: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32:
 
 /// The probe's figures as text: calls, bytes sent, ms in the image (card and CHD), ms in the transfer,
 /// the longest call in ms since the last line, ms the probe itself wrote to the card.
+#[cfg(feature = "dc-probe")]
 pub(super) fn disc_stats() -> String {
     use std::sync::atomic::Ordering::Relaxed;
     format!(
@@ -43,7 +44,7 @@ pub(super) fn disc_stats() -> String {
         DISC_READ_US.load(Relaxed) / 1000,
         DISC_SPI_US.load(Relaxed) / 1000,
         DISC_MAX_US.swap(0, Relaxed) / 1000,
-        super::DC_PROBE_WRITE_US.load(Relaxed) / 1000,
+        super::dc_probe::WRITE_US.load(Relaxed) / 1000,
         super::chd::PROBE_US[0].load(Relaxed) / 1000,
         super::chd::PROBE_US[1].load(Relaxed) / 1000,
         super::chd::PROBE_US[2].load(Relaxed) / 1000,
@@ -61,6 +62,7 @@ pub(super) fn disc_stats() -> String {
 }
 
 /// Free heap and its largest free block, in bytes (0 on a PC).
+#[cfg(feature = "dc-probe")]
 fn heap_now() -> (u32, u32) {
     #[cfg(target_os = "espidf")]
     {

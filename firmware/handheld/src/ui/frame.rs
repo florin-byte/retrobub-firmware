@@ -7,15 +7,17 @@
 //! with the outline after the frame.
 
 use core::cell::RefCell;
+use std::time::Instant;
 
+use super::look::Look;
 use super::draw::Rect;
 use super::outline::Outline;
 use super::pixel::Argb1555;
 use super::shell::{self, ScreenId};
 use super::widgets::{Areas, Colors};
 use super::{
-    cheats_page, chrome, cores_screen, game_menu, game_pages, games_screen, info_screen, main_menu_screen, power_menu,
-    settings_panel, settings_screen, setup_screen, tools_screen,
+    cheats_page, chrome, cores_screen, game_menu, game_pages, games_screen, info_screen, logo, main_menu_screen, power_menu,
+    settings_panel, settings_screen, setup_screen, tools_screen, wallpaper,
 };
 
 /// The colors of the Settings panel over a game: white, which the firmware outlines in black.
@@ -46,13 +48,22 @@ pub fn cheats_colors() -> cheats_page::Colors<Argb1555> {
 
 /// Columns `x ..` of screen line `y`, as they are shown now.
 pub fn paint_line(y: i32, x: i32, px: &mut [Argb1555], colors: &Colors<Argb1555>) {
+    // GB-436: the wallpaper, or what a style has in its place; the screens draw over it.
+    if colors.look.backdrop() {
+        wallpaper::paint(y, x, px, colors, STATE.with(|s| s.borrow().height));
+    }
+    let desktop = super::desktop::is(colors.look);
+    if desktop && !main_menu_screen::with(|m| m.active()) {
+        let screen = chrome::with(|c| c.screen_rect());
+        super::desktop::window(&mut super::draw::Span { y, x, px }, screen, colors);
+    }
     if game_pages::with(|p| p.shown()) {
         // GB-340: in a game, the link's page, the waiting room or "Loading...".
         game_pages::with(|p| p.paint(y, x, px, colors, Argb1555::TRANSPARENT));
     } else if setup_screen::with(|s| s.active()) {
-        setup_screen::with(|s| s.paint(y, x, px, colors, Argb1555::TRANSPARENT));
+        setup_screen::with(|s| s.paint(y, x, px, colors));
     } else if main_menu_screen::with(|m| m.active()) {
-        main_menu_screen::with(|m| m.paint(y, x, px, colors, Argb1555::TRANSPARENT));
+        main_menu_screen::with(|m| m.paint(y, x, px, colors));
     } else if settings_screen::with(|s| s.active()) {
         settings_screen::with(|s| s.paint(y, x, px, colors));
     } else if tools_screen::with(|s| s.active()) {
@@ -63,6 +74,12 @@ pub fn paint_line(y: i32, x: i32, px: &mut [Argb1555], colors: &Colors<Argb1555>
         games_screen::with(|s| s.paint(y, x, px, colors));
     } else if cores_screen::with(|s| s.active()) {
         cores_screen::with(|s| s.paint(y, x, px, colors));
+        if desktop {
+            let screen = chrome::with(|c| c.screen_rect());
+            super::desktop::window_sides(&mut super::draw::Span { y, x, px }, screen, colors, |x, px| {
+                wallpaper::paint(y, x, px, colors, STATE.with(|s| s.borrow().height))
+            });
+        }
     } else {
         // A game with nothing of the UI over it.
         px.fill(Argb1555::TRANSPARENT);
@@ -97,12 +114,56 @@ struct State {
     colors: Option<Colors<Argb1555>>,
     /// In a game, something of `game_pages` was shown in the last frame.
     pages: bool,
+    /// GB-436: the screen of the last frame had the wallpaper behind it.
+    wallpaper: bool,
+    height: i32,
     /// What to draw in the next frame.
     lines: Areas,
+    appear: Appear,
 }
 
+/// The logo appears with the first main menu after the start.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Appear {
+    Waiting,
+    Since(Instant),
+    Done,
+}
+
+const APPEAR_MS: i32 = 240;
+
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State { colors: None, pages: false, lines: Areas::new() }) };
+    static STATE: RefCell<State> = const { RefCell::new(State { colors: None, pages: false, wallpaper: false, height: 0, lines: Areas::new(), appear: Appear::Done }) };
+}
+
+/// Have the logo appear with the next main menu (at the start of the firmware).
+pub fn start_logo() {
+    STATE.with(|s| s.borrow_mut().appear = Appear::Waiting);
+}
+
+/// The logo is there at once: a button was pressed, or another screen is the first.
+pub fn end_logo() {
+    STATE.with(|s| s.borrow_mut().appear = Appear::Done);
+}
+
+/// The logo is still appearing: another frame is needed soon.
+pub fn logo_appearing() -> bool {
+    STATE.with(|s| matches!(s.borrow().appear, Appear::Since(_)))
+}
+
+/// How much of the logo is shown at `now`, while the main menu is.
+fn logo_shown(now: Instant) -> i32 {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let since = match s.appear {
+            Appear::Done => return logo::FULL,
+            Appear::Waiting => now,
+            Appear::Since(start) => start,
+        };
+        let shown = now.saturating_duration_since(since).as_millis() as i32 * logo::FULL / APPEAR_MS;
+        s.appear = if shown < logo::FULL { Appear::Since(since) } else { Appear::Done };
+        shown.min(logo::FULL)
+    })
 }
 
 /// Have these screen lines drawn again in the next frame.
@@ -124,8 +185,8 @@ pub fn colors() -> Colors<Argb1555> {
 /// Tell the screens which of them is shown, before the buttons and before every frame. Where the
 /// screen changes hands, or with another theme, all of the frame is drawn again.
 pub fn sync(screen: Rect, rev2: bool) -> Synced {
-    let (which, transparent, theme, mounted, time_24h, easy) =
-        shell::with(|s| (s.screen(), s.transparent(), s.theme, s.mounted, s.time_24h, s.easy));
+    let (which, theme, mounted, time_24h, easy, place) =
+        shell::with(|s| (s.screen(), s.theme, s.mounted, s.time_24h, s.easy, s.logo));
     let shown = which != ScreenId::Game;
     let is = |id: ScreenId| which == id;
     let (cores, settings, tools, menu) =
@@ -140,13 +201,27 @@ pub fn sync(screen: Rect, rev2: bool) -> Synced {
     };
     chrome::with(|c| c.set_screen(screen));
     power_menu::with(|m| m.set_screen(screen, which == ScreenId::Game));
-    let colors = Some(theme.colors());
     // In a game, the link's page, the waiting room and "Loading..." take all of the screen
     // when they come and give it back when they go.
     let pages = game_pages::with(|p| p.shown());
+    // GB-436: behind the menus, not in a game.
+    let menus = [ScreenId::MainMenu, ScreenId::Cores, ScreenId::Games, ScreenId::Settings, ScreenId::Tools, ScreenId::About];
+    let picture = menus.contains(&which) && wallpaper::on();
+    // GB-437: what is over a game, and the tutorial, have nothing behind them.
+    let mut colors: Colors<Argb1555> = theme.colors();
+    colors.look = match colors.look {
+        _ if matches!(which, ScreenId::Game | ScreenId::Setup) => Look::Flat,
+        Look::Flat if picture => Look::Panels,
+        look => look,
+    };
+    let colors = Some(colors);
     let changed = STATE.with(|s| {
         let mut state = s.borrow_mut();
-        let changed = colors != state.colors || pages != state.pages;
+        let changed = colors != state.colors
+            || pages != state.pages
+            || picture != state.wallpaper;
+        state.wallpaper = picture;
+        state.height = screen.h;
         state.colors = colors;
         state.pages = pages;
         changed
@@ -156,16 +231,16 @@ pub fn sync(screen: Rect, rev2: bool) -> Synced {
         || settings != settings_screen::with(|s| s.active())
         || tools != tools_screen::with(|s| s.active())
         || info != info_screen::with(|s| s.shown())
-        // GB-357: the menu's transparency counts only while the menu is shown. A game entered
-        // from the list of cores is transparent and the hidden menu is not, and it stays so: the
-        // two were compared always, so every frame over a game was drawn whole.
-        || main_menu_screen::with(|m| menu != m.active() || (menu && transparent != m.transparent()))
+        || menu != main_menu_screen::with(|m| m.active())
         || is(ScreenId::Setup) != setup_screen::with(|s| s.active())
         || is(ScreenId::Games) != games_screen::with(|s| s.active())
     {
         redraw_lines(0, screen.h);
     }
-    cores_screen::with(|s| s.set_easy(easy));
+    cores_screen::with(|s| {
+        s.set_easy(easy);
+        s.set_boxed(colors.is_some_and(|c| c.look.backdrop()));
+    });
     let action = cores_screen::with(|s| s.set_active(cores, screen));
     let entered_games = games_screen::with(|s| s.set_active(is(ScreenId::Games), screen));
     settings_screen::with(|s| {
@@ -177,11 +252,25 @@ pub fn sync(screen: Rect, rev2: bool) -> Synced {
         s.set_mounted(mounted);
         s.set_active(tools, screen);
     });
-    // GB-343: the main menu, transparent until the boot animation is over or it is left.
+    // GB-437: the logo is in the middle of the main menu or in the status bar over it.
+    let in_bar = place.in_bar(picture);
+    let logo = if menu {
+        logo_shown(Instant::now())
+    } else {
+        // Also when it was left without a button: nothing waits for the rest of it.
+        end_logo();
+        0
+    };
+    chrome::with(|c| c.set_logo(if in_bar { logo } else { 0 }));
+    // GB-343: the main menu.
     main_menu_screen::with(|m| {
+        m.set_desktop(colors.is_some_and(|c| super::desktop::is(c.look)));
         m.set_easy(easy);
         m.set_mounted(mounted);
-        m.set_active(menu, screen, transparent);
+        m.set_active(menu, screen);
+        if menu {
+            m.set_logo(if in_bar { 0 } else { logo });
+        }
         m.set_covered(power);
     });
     // GB-344: the tutorial of the first start.
@@ -203,7 +292,9 @@ pub fn sync(screen: Rect, rev2: bool) -> Synced {
     }
     // GB-341: a screen entered since the last frame sets its status bar and title now.
     chrome::with(|c| {
+        c.set_desktop(menu && colors.is_some_and(|c| super::desktop::is(c.look)));
         c.begin_frame();
+        if colors.is_some_and(|c| super::desktop::is(c.look)) { c.set_status(true); }
         c.set_easy(easy);
     });
     Synced { shown, cores: action, entered_tools, entered_about: entered && info == info_screen::Which::About, entered_games }
@@ -482,5 +573,26 @@ mod tests {
         }
         assert_eq!(screen.pieces, [(0, 0, 24), (3, 0, 16), (6, 2, 4), (7, 2, 4), (7, 0, 16)]);
         assert_eq!(screen.px, want);
+    }
+}
+
+#[cfg(test)]
+mod logo_tests {
+    use super::*;
+    use core::time::Duration;
+
+    #[test]
+    fn the_logo_appears_once() {
+        let start = Instant::now();
+        let at = |ms| logo_shown(start + Duration::from_millis(ms));
+        assert_eq!(at(0), logo::FULL);
+        start_logo();
+        // From the first frame with the menu, however late that is.
+        assert_eq!((at(900), at(1020), logo_appearing()), (0, 128, true));
+        assert_eq!((at(1200), logo_appearing()), (logo::FULL, false));
+        start_logo();
+        assert_eq!(at(2000), 0);
+        end_logo();
+        assert_eq!(at(2001), logo::FULL);
     }
 }

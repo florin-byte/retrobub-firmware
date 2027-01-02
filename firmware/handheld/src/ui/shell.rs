@@ -1,9 +1,10 @@
 //! What the UI knows as a whole (GB-345; until then Slint's globals held it): which screen is
-//! shown, whether the main menu still shows the boot animation through itself, the theme's
-//! colors, and the few facts about the console that screens show.
+//! shown, the theme's colors, and the few facts about the console that screens show.
 
 use core::cell::RefCell;
 
+use super::logo::{self, Logo};
+use super::look::{Look, Style};
 use super::draw::Pixel;
 use super::widgets::Colors;
 
@@ -49,13 +50,15 @@ pub struct Theme {
     pub status_bg: [u8; 3],
     /// The pictures of the button hints
     pub icon: [u8; 3],
-    /// The logo of the main menu: its face and its shadow
+    /// The logo of the main menu, its face and its shadow, where the theme has no style
     pub logo_face: [u8; 3],
     pub logo_shadow: [u8; 3],
     /// The volume / brightness bars: the level, the picture and the track
     pub level: [u8; 3],
     pub icon_dim: [u8; 3],
     pub track: [u8; 3],
+    /// GB-437: the boxes of a theme with a style of its own.
+    pub style: Option<&'static Style>,
 }
 
 /// How bright a color is, 0 to 255.
@@ -88,6 +91,7 @@ impl Theme {
         level: [0x33, 0x33, 0x33],
         icon_dim: [0xAA, 0xAA, 0xAA],
         track: [0xD3, 0xD3, 0xD3],
+        style: None,
     };
 
     /// The colors as the screens draw with them. A text color that is not opaque is mixed over
@@ -97,6 +101,8 @@ impl Theme {
         let over = |base: P, c: [u8; 4]| base.blend([c[0], c[1], c[2]], c[3]);
         let (bg, surface, highlight) = (solid(self.bg), solid(self.surface), solid(self.highlight));
         Colors {
+            look: self.style.map_or(Look::Flat, Look::Styled),
+            bg_rgb: self.bg,
             bg,
             surface,
             surface_alt: solid(self.surface_alt),
@@ -108,13 +114,14 @@ impl Theme {
             text_secondary: solid(self.text_secondary),
             icon: solid(self.icon),
             fg: over(bg, self.fg),
-            fg_highlight: over(highlight, self.fg),
+            fg_highlight: self.style.map_or_else(|| over(highlight, self.fg), |s| solid(s.row_ink.text)),
             fg_surface: over(surface, self.fg),
             logo_face: solid(self.logo_face),
-            logo_shadow: solid(self.logo_shadow),
+            logo: self.style.map_or_else(|| Logo::of(self.logo_face, self.logo_shadow, self.status_bg), |s| s.logo),
             fg_accent: solid(if luma(self.logo_face) > 140 { [0; 3] } else { [0xFF; 3] }),
             fg_rgba: self.fg,
             status_bg: solid(self.status_bg),
+            status_rgb: self.style.map_or(self.status_bg, |s| s.bar.fill[1]),
             status_fg: over(solid(self.status_bg), self.status_fg),
             icon_dim: solid(self.icon_dim),
             border_rgb: self.border,
@@ -135,6 +142,8 @@ pub struct Shell {
     pub time_24h: bool,
     /// GB-350: the Easy menus (a setting), not the Classic ones.
     pub easy: bool,
+    /// Where the logo of the main menu is (a setting).
+    pub logo: logo::Place,
     /// The dock the console sits in: its serial number and its firmware.
     pub dock: Option<(String, String)>,
     pub hardware_serial: String,
@@ -146,12 +155,12 @@ impl Shell {
     pub const fn new() -> Self {
         Shell {
             screen: ScreenId::MainMenu,
-            // The UI starts over the boot animation of the FPGA.
-            transparent: true,
+            transparent: false,
             theme: Theme::LIGHT,
             mounted: true,
             time_24h: false,
             easy: false,
+            logo: logo::Place::Auto,
             dock: None,
             hardware_serial: String::new(),
             hardware_version: String::new(),
@@ -163,25 +172,15 @@ impl Shell {
         self.screen
     }
 
-    /// Nothing of the UI's own background is drawn: at boot the main menu shows the logo
-    /// animation of the FPGA through itself; a game and the first page of the tutorial are seen
-    /// through the UI too.
+    /// Nothing of the UI's own background is drawn: a game is seen through the UI.
     pub fn transparent(&self) -> bool {
         self.transparent
     }
 
-    /// Show a screen. Coming back to the main menu, it has its own background from then on.
+    /// Show a screen.
     pub fn set_screen(&mut self, screen: ScreenId) {
         self.screen = screen;
-        self.transparent = matches!(screen, ScreenId::Game | ScreenId::Setup);
-    }
-
-    /// The boot animation is over: the main menu draws its own background and logo (as it does
-    /// after any other screen was shown).
-    pub fn end_boot_transparency(&mut self) {
-        if self.screen == ScreenId::MainMenu {
-            self.transparent = false;
-        }
+        self.transparent = screen == ScreenId::Game;
     }
 }
 
@@ -199,28 +198,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_menu_is_transparent_until_the_boot_ends_or_it_is_left() {
+    fn only_a_game_is_seen_through() {
         let mut s = Shell::new();
-        assert_eq!((s.screen(), s.transparent()), (ScreenId::MainMenu, true));
-        s.end_boot_transparency();
         assert!(!s.transparent());
-
-        let mut s = Shell::new();
-        s.set_screen(ScreenId::Cores);
-        assert!(!s.transparent());
-        s.set_screen(ScreenId::MainMenu);
-        assert!(!s.transparent());
-    }
-
-    #[test]
-    fn a_game_and_the_tutorial_are_seen_through() {
-        let mut s = Shell::new();
-        for screen in [ScreenId::Game, ScreenId::Setup] {
+        for screen in [ScreenId::Setup, ScreenId::Game, ScreenId::MainMenu, ScreenId::Cores] {
             s.set_screen(screen);
-            assert!(s.transparent());
-            // Only the main menu's transparency ends with the boot animation.
-            s.end_boot_transparency();
-            assert!(s.transparent());
+            assert_eq!(s.transparent(), screen == ScreenId::Game);
         }
     }
 

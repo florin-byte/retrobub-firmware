@@ -116,13 +116,14 @@ fn exit() {
     // Exit Core is chosen with the menu on screen: nothing of it may stay there.
     game_screen::with(|g| g.leave());
     // GB-163: the next screen needs the memory the game and the radio hold, so wait until
-    // the worker has saved and stopped the radio (it loads the boot bitstream right
-    // after, which also avoids a screen flash). A stuck worker must not hold the UI.
+    // the worker has saved and stopped the radio. GB-439: and until the boot design runs: a menu
+    // drawn before that goes over the game's picture, in the game's few colors, and then the
+    // screen goes black. A stuck worker must not hold the UI for ever.
     // GB-382: a signal, not a channel (see `util/signal.rs`).
     let released = crate::util::signal::Signal::new();
     worker::send(worker::Message::ExitCore(Some(released.clone())));
-    if !released.wait(Duration::from_secs(3)) {
-        log::error!("Exit core: memory not released after 3 s, going on");
+    if !released.wait(Duration::from_secs(30)) {
+        log::error!("Exit core: not done after 30 s, going on");
     }
     // Go back to the menu
     let (cartridge, games) = {

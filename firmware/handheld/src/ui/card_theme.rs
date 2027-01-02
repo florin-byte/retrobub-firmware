@@ -64,6 +64,7 @@ impl CardTheme {
             status_bg: rgb(c.status_bg), status_fg: rgba(c.status_fg), icon: rgb(c.icon),
             logo_face: rgb(c.logo_face), logo_shadow: rgb(c.logo_shadow),
             level: rgb(c.level), icon_dim: rgb(c.icon_dim), track: rgb(c.track),
+            style: None,
         }
     }
 }
@@ -262,7 +263,7 @@ mod tests {
             text: [0, 0, 5], text_dim: [0, 0, 6], text_secondary: [0, 0, 7], border: [0, 0, 8],
             border_dim: [0, 0, 9], highlight: [0, 0, 10], status_bg: [0, 0, 11],
             status_fg: [0, 0, 12, 255], icon: [0, 0, 13], logo_face: [0, 0, 14],
-            logo_shadow: [0, 0, 15], level: [0, 0, 16], icon_dim: [0, 0, 17], track: [0, 0, 18],
+            logo_shadow: [0, 0, 15], level: [0, 0, 16], icon_dim: [0, 0, 17], track: [0, 0, 18], style: None,
         });
         let t = theme("bg=ffffff\ntext=000000\nstatus_fg=000000").theme(true);
         assert_eq!(t.fg, [0, 0, 0, 255]);

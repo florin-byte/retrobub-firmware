@@ -30,6 +30,8 @@ mod setup;
 pub(crate) use setup::carry_out as carry_out_setup;
 mod tools;
 pub(crate) use tools::{save_folders, scan_games};
+pub(crate) mod wallpaper;
+pub(crate) use wallpaper::worker_set as set_wallpaper;
 
 
 const LEVEL_INCREMENT: i32 = 5;
@@ -159,23 +161,17 @@ impl UiState {
                 let local = crate::util::localtime::to_local(time::OffsetDateTime::now_utc());
                 let text = crate::util::localtime::format_clock(local, use_24h);
                 let easy = kvs::keys::MENU_STYLE.get().unwrap_or(0) == 1;
+                let logo = crate::ui::logo::Place::of(kvs::keys::MENU_LOGO.get().unwrap_or(0));
                 shell::with(|s| {
                     s.time_24h = use_24h;
                     s.easy = easy;
+                    s.logo = logo;
                 });
                 chrome::with(|c| c.set_clock(&text));
             }
         };
         update_clock();
 
-        // The FPGA boot design draws the logo animation on a fixed light background (starts
-        // 500 ms after boot and lasts 0.66 s, see ui/mod.rs). With any theme other than the
-        // light default, show the menu in the theme's colors once the animation is done.
-        let themed = kvs::keys::DARK_MODE.get().unwrap_or(false)
-            || kvs::keys::UI_THEME.get().unwrap_or(0) != 0;
-        if themed {
-            Timer::single_shot(Duration::from_millis(1300), || shell::with(|s| s.end_boot_transparency()));
-        }
         self.clock_timer
             .start(TimerMode::Repeated, Duration::from_secs(1), update_clock);
 
@@ -261,200 +257,27 @@ fn chrome_screen(screen: ScreenId) -> chrome::Screen {
     }
 }
 
-/// Theme names, as shown in Settings (index = `UI_THEME`).
-pub const THEME_NAMES: &[&str] = &["Game Bub", "DMG", "GBC", "GBA", "NES", "Sky"];
-
-// GB-434: the saved Card index stays stable even when its file is unavailable.
-const CARD_THEME_NAMES: &[&str] = &["Game Bub", "DMG", "GBC", "GBA", "NES", "Sky", "Card"];
-
 fn theme_names() -> &'static [&'static str] {
-    if crate::ui::card_theme::get().is_some() { CARD_THEME_NAMES } else { THEME_NAMES }
+    if crate::ui::card_theme::get().is_some() { themes::CARD_THEME_NAMES } else { themes::THEME_NAMES }
 }
 
-use crate::ui::card_theme::{ThemeColors, LOGO_FACE, LOGO_SHADOW};
+use crate::ui::themes::{self, CARD_THEME};
 
-/// A theme colored after a console, from a few base colors.
-const fn console_theme(
-    bg: u32, surface: u32, surface_alt: u32, text: u32, text_dim: u32, border: u32, border_dim: u32,
-    highlight: u32, status_bg: u32, level: u32, icon_dim: u32, track: u32,
-) -> ThemeColors {
-    ThemeColors {
-        bg, surface, surface_alt, fg: text, text, text_dim, text_secondary: text_dim, border,
-        border_dim, highlight, status_bg, status_fg: 0, icon: text, logo_face: LOGO_FACE,
-        logo_shadow: LOGO_SHADOW, level, icon_dim, track,
-    }
-}
-
-/// (light, dark) colors of each theme in `THEME_NAMES`.
-const THEMES: &[(ThemeColors, ThemeColors)] = &[
-    // Game Bub: the original UI colors. `fg` 0 = the original text color (see theme_colors).
-    (
-        ThemeColors {
-            bg: 0xE8E8E8, surface: 0xFFFFFF, surface_alt: 0xEEEEEE, fg: 0, text: 0x000000,
-            text_dim: 0x808080, text_secondary: 0x666666, border: 0x000000, border_dim: 0x808080,
-            highlight: 0xBBBBBB, status_bg: 0xCCCCCC, status_fg: 0, icon: 0x333333, logo_face: LOGO_FACE,
-            logo_shadow: LOGO_SHADOW, level: 0x333333,
-            icon_dim: 0xAAAAAA, track: 0xD3D3D3,
-        },
-        ThemeColors {
-            bg: 0x1E1E1E, surface: 0x2D2D2D, surface_alt: 0x262626, fg: 0, text: 0xFFFFFF,
-            text_dim: 0x8C8C8C, text_secondary: 0xA6A6A6, border: 0xBFBFBF, border_dim: 0x6E6E6E,
-            highlight: 0x4A4A4A, status_bg: 0x333333, status_fg: 0, icon: 0xE0E0E0, logo_face: LOGO_FACE,
-            logo_shadow: LOGO_SHADOW, level: 0xE0E0E0,
-            icon_dim: 0x777777, track: 0x3A3A3A,
-        },
-    ),
-    // DMG
-    (
-        console_theme(0x9BBB0E, 0xF0F0D0, 0x8BAB0A, 0x0F380F, 0x306230, 0x0F380F, 0x306230,
-            0xCADC6A, 0x8BAB0A, 0x0F380F, 0x306230, 0x9BBB0E),
-        console_theme(0x0F380F, 0x306230, 0x1B3C1B, 0x9BBB0E, 0x8BAB0A, 0x9BBB0E, 0x8BAB0A,
-            0x306230, 0x1B3C1B, 0x9BBB0E, 0x8BAB0A, 0x1B3C1B),
-    ),
-    // GBC
-    (
-        console_theme(0xA8E8F0, 0xFFFFFF, 0x50C8E8, 0x001830, 0x005080, 0x006898, 0x40A0C0,
-            0x20C0E0, 0x0090B8, 0xCC0000, 0x005080, 0x50C8E8),
-        // The default purple logo is hard to see on this background: cyan, like the theme.
-        ThemeColors {
-            logo_face: 0x40D8F0,
-            logo_shadow: 0x1A7890,
-            ..console_theme(0x001C28, 0x003C54, 0x002438, 0x40ECFF, 0x30B0D0, 0x20D8FF, 0x106090,
-                0x003C58, 0x002030, 0x20D8FF, 0x106090, 0x002438)
-        },
-    ),
-    // GBA
-    (
-        console_theme(0xDCC0FF, 0xFFFFFF, 0xB070FF, 0x1A0040, 0x5010A0, 0x5C00AA, 0x8840CC,
-            0xA050F0, 0xC8A0FF, 0xE8007A, 0x5010A0, 0xB070FF),
-        // The default purple logo is hard to see on this background: lighter colors.
-        ThemeColors {
-            logo_face: 0xD060F0,
-            logo_shadow: 0x8A2AB0,
-            ..console_theme(0x0E0020, 0x200058, 0x160038, 0xE060FF, 0xA050E0, 0xCC00FF, 0x7700BB,
-                0x360080, 0x180048, 0xCC00FF, 0x7700BB, 0x160038)
-        },
-    ),
-    // NES
-    (
-        // Light gray body, dark gray stripe for the status bar, red (A/B buttons) selection.
-        ThemeColors {
-            status_fg: 0xE4E4D4,
-            // Red logo with a dark gray shadow, like the NES logo on the console.
-            logo_face: 0xD01010,
-            logo_shadow: 0x3C3C34,
-            ..console_theme(0xC8C8BC, 0xECECE4, 0xB0B0A4, 0x181818, 0x585848, 0x181818, 0x686858,
-                0xF0A8A0, 0x3C3C34, 0xE40000, 0x585848, 0xA8A898)
-        },
-        // Black body, red status bar and dark red selection.
-        ThemeColors {
-            status_fg: 0xFFFFFF,
-            logo_face: 0xE83030,
-            logo_shadow: 0x7A1010,
-            ..console_theme(0x181818, 0x2C2C24, 0x222218, 0xE4E4D4, 0x888878, 0xE4E4D4, 0x585848,
-                0x6A1E1E, 0xB80000, 0xE40000, 0x585848, 0x222218)
-        },
-    ),
-    // Sky, after a blue case with white lettering and clouds, a yellow D-pad and a red A button.
-    (
-        // Pale sky, white (cloud) boxes, the case blue in the status bar, yellow (D-pad) selection and logo, red
-        // level.
-        ThemeColors {
-            status_fg: 0xFFFFFF,
-            logo_face: 0xF2CF2E,
-            logo_shadow: 0x0A2A47,
-            ..console_theme(0xCFE8F8, 0xFFFFFF, 0xA8D2F0, 0x0A2A47, 0x3C6F99, 0x1F7EC4, 0x7FB2DA,
-                0xF2CF2E, 0x1F7EC4, 0xE0352B, 0x7FB2DA, 0xA8D2F0)
-        },
-        // The case blue as the background, the logo white like the lettering on the case, yellow level.
-        ThemeColors {
-            status_fg: 0xFFFFFF,
-            logo_face: 0xFFFFFF,
-            logo_shadow: 0x0F4E80,
-            ..console_theme(0x1F7EC4, 0x3A95D6, 0x1A6CA8, 0xFFFFFF, 0xC4E2F8, 0xFFFFFF, 0x8CC4EC,
-                0x0F4E80, 0x0F4E80, 0xF2CF2E, 0x8CC4EC, 0x1A6CA8)
-        },
-    ),
-];
-
-/// Colors (0xRRGGBB) of the boot logo animation for the theme selected in the settings.
-pub struct BootLogoColors {
-    pub bg: u32,
-    pub face: u32,
-    pub shadow: u32,
-    /// Brightest color of the glow that sweeps across the face.
-    pub glow: u32,
-}
-
-pub fn boot_logo_colors() -> BootLogoColors {
+/// What is behind the first frame after the start (0xRRGGBB): the top of the theme's background.
+pub fn boot_background() -> u32 {
     let theme = kvs::keys::UI_THEME.get().unwrap_or(0);
-    let dark = kvs::keys::DARK_MODE.get().unwrap_or(false);
-    // GB-434: Card colors are already loaded before the boot animation starts.
-    if theme == THEMES.len() as i32 {
-        if let Some(card) = crate::ui::card_theme::get() {
-            let colors = card.colors(dark);
-            return BootLogoColors { bg: colors.bg, face: colors.logo_face,
-                shadow: colors.logo_shadow, glow: glow_peak(colors.logo_face) };
-        }
-    }
-    let (light_colors, dark_colors) = THEMES.get(theme as usize).unwrap_or(&THEMES[0]);
-    let colors = if dark { dark_colors } else { light_colors };
-    BootLogoColors {
-        bg: colors.bg,
-        face: colors.logo_face,
-        shadow: colors.logo_shadow,
-        glow: glow_peak(colors.logo_face),
-    }
-}
-
-/// The face color with its HSB brightness raised by 0.5 (at most 1), as in the original glow.
-fn glow_peak(face: u32) -> u32 {
-    let channels = [(face >> 16) & 0xFF, (face >> 8) & 0xFF, face & 0xFF];
-    let max = channels.iter().copied().max().unwrap_or(0);
-    if max == 0 {
-        return 0x808080;
-    }
-    let peak = (max + 128).min(255);
-    channels.iter().fold(0, |rgb, &c| (rgb << 8) | ((c * peak + max / 2) / max).min(255))
+    let colors = theme_colors(theme, kvs::keys::DARK_MODE.get().unwrap_or(false));
+    let [r, g, b] = colors.style.map_or(colors.bg, |style| style.land[0]);
+    u32::from_be_bytes([0, r, g, b])
 }
 
 /// The UI's colors for a theme of `THEMES`, light or dark.
 fn theme_colors(theme: i32, dark: bool) -> Theme {
     // GB-434: Card RGB black is a real color, never the built-in zero sentinel.
-    if theme == THEMES.len() as i32 {
+    if theme == CARD_THEME {
         if let Some(card) = crate::ui::card_theme::get() {
             return card.theme(dark);
         }
     }
-    let (light_colors, dark_colors) = THEMES.get(theme as usize).unwrap_or(&THEMES[0]);
-    let colors = if dark { dark_colors } else { light_colors };
-    let c = |rgb: u32| [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
-    let opaque = |rgb: u32| [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 0xFF];
-    // fg 0: the text color of the original UI, almost opaque black or white.
-    let (fg, status_fg) = if colors.fg == 0 {
-        let fg = if dark { Theme::FG_DARK } else { Theme::FG_LIGHT };
-        (fg, fg)
-    } else {
-        (opaque(colors.fg), opaque(if colors.status_fg != 0 { colors.status_fg } else { colors.fg }))
-    };
-    Theme {
-        bg: c(colors.bg),
-        surface: c(colors.surface),
-        surface_alt: c(colors.surface_alt),
-        fg,
-        text: c(colors.text),
-        text_dim: c(colors.text_dim),
-        text_secondary: c(colors.text_secondary),
-        border: c(colors.border),
-        border_dim: c(colors.border_dim),
-        highlight: c(colors.highlight),
-        status_fg,
-        status_bg: c(colors.status_bg),
-        icon: c(colors.icon),
-        logo_face: c(colors.logo_face),
-        logo_shadow: c(colors.logo_shadow),
-        level: c(colors.level),
-        icon_dim: c(colors.icon_dim),
-        track: c(colors.track),
-    }
+    themes::theme(theme, dark)
 }

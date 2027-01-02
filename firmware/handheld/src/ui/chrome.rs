@@ -4,6 +4,8 @@
 use core::cell::RefCell;
 use core::fmt::Write;
 
+use super::logo;
+use super::look;
 use super::draw::{rounded, Pixel, Rect, Span, StackStr, FONT12};
 use super::widgets::{Colors, Dirty, LINE, STATUS};
 
@@ -48,7 +50,10 @@ pub struct Chrome {
     screen: Rect,
     /// The status bar is shown; its title, the clock, the battery.
     status: bool,
+    desktop: bool,
     title: String,
+    /// How much of the logo is shown in the place of the title (`logo::FULL`: all of it).
+    logo: i32,
     /// GB-349: the Easy menu calls the cores "Consoles".
     easy: bool,
     clock: StackStr<16>,
@@ -69,7 +74,9 @@ impl Chrome {
         Chrome {
             screen: Rect::new(0, 0, 0, 0),
             status: true,
+            desktop: false,
             title: String::new(),
+            logo: 0,
             easy: false,
             clock: StackStr::new(),
             battery: 0,
@@ -80,6 +87,15 @@ impl Chrome {
             brightness: 50,
             note: None,
             dirty: Dirty::new(),
+        }
+    }
+
+    pub fn screen_rect(&self) -> Rect { self.screen }
+
+    pub fn set_desktop(&mut self, desktop: bool) {
+        if self.desktop != desktop {
+            self.desktop = desktop;
+            self.mark(0, self.screen.h);
         }
     }
 
@@ -139,6 +155,14 @@ impl Chrome {
         }
     }
 
+    /// The logo of the main menu is in the status bar (0: it is not).
+    pub fn set_logo(&mut self, shown: i32) {
+        if self.logo != shown {
+            self.logo = shown;
+            self.mark_status();
+        }
+    }
+
     fn cores_name(&self) -> &'static str {
         if self.easy { "Consoles" } else { "Cores" }
     }
@@ -189,7 +213,8 @@ impl Chrome {
 
     fn mark_status(&mut self) {
         if self.status {
-            self.mark(0, STATUS);
+            let top = if self.desktop { self.screen.h - super::desktop::TASKBAR } else { 0 };
+            self.mark(top, top + if self.desktop { super::desktop::TASKBAR } else { STATUS });
         }
     }
 
@@ -269,7 +294,9 @@ impl Chrome {
     /// Columns `x ..` of screen line `y`: what lies over the screen is put over what `px` has.
     pub fn paint<P: Pixel>(&self, y: i32, x: i32, px: &mut [P], c: &Colors<P>) {
         let span = &mut Span { y, x, px };
-        if self.status && y < STATUS {
+        if self.desktop && super::desktop::is(c.look) {
+            self.draw_desktop_tray(span, c);
+        } else if self.status && y < STATUS {
             self.draw_status(span, c);
         }
         if let Some(which) = self.level {
@@ -277,23 +304,88 @@ impl Chrome {
         }
         if let (Some(rect), Some(text)) = (self.note_rect(), self.note.as_deref()) {
             let opaque = |rgb: [u8; 3]| [rgb[0], rgb[1], rgb[2], 255];
-            rounded(span, rect, [4; 4], 1, opaque(c.border_rgb), opaque(c.surface_rgb));
+            if c.look.backdrop() {
+                super::widgets::overlay(span, c, rect);
+            } else {
+                rounded(span, rect, [4; 4], 1, opaque(c.border_rgb), opaque(c.surface_rgb));
+            }
             span.text(&FONT12, rect.x + 8, rect.y + 4, text, c.text, self.screen);
         }
     }
 
+    /// Not inlined: `paint` runs for every line of every theme.
+    #[inline(never)]
+    fn draw_desktop_tray<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
+        let style = c.look.style().unwrap();
+        super::desktop::taskbar(span, self.screen, style);
+        let top = self.screen.h - super::desktop::TASKBAR;
+        if !(top..self.screen.h).contains(&span.y) { return; }
+        let mut battery = StackStr::<16>::new();
+        let _ = write!(battery, "{}{}%", if self.charging { "CHG " } else { "" }, self.battery);
+        let cw = FONT12.text_width(self.clock.as_str());
+        let bw = FONT12.text_width(battery.as_str());
+        let tray = Rect::new(self.screen.w - cw - bw - 19, top, cw + bw + 19, super::desktop::TASKBAR);
+        super::desktop::tray(span, tray, style);
+        look::write(span, &FONT12, tray.x + 6, cw + 1, tray.y + 1, self.clock.as_str(), &style.bar_ink, 0, tray);
+        look::write(span, &FONT12, tray.x + cw + 13, bw + 1, tray.y + 1, battery.as_str(), &style.bar_ink, 0, tray);
+    }
+
+    /// Not inlined: `paint` runs for every line of every theme.
+    #[inline(never)]
+    fn draw_window_status<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
+        let style = c.look.style().unwrap();
+        let bar = Rect::new(2, 0, self.screen.w - 4, STATUS);
+        look::draw(span, bar, &look::Paint { radius: 4, ..style.bar });
+        span.fill(Rect::new(2, STATUS - 1, bar.w, 1), look::rgb(style.bar_line));
+        let art = match self.title.as_str() {
+            "Settings" => 3, "Tools" => 4, "Cores" | "Consoles" => 1, _ => 0,
+        };
+        super::desktop::icon(span, 4, 0, art);
+        super::desktop::close_button(span, self.screen);
+        let mut battery = StackStr::<16>::new();
+        let _ = write!(battery, "{}{}%", if self.charging { "CHG " } else { "" }, self.battery);
+        let cw = FONT12.text_width(self.clock.as_str());
+        let bw = FONT12.text_width(battery.as_str());
+        let bx = self.screen.w - 22 - bw;
+        let cx = bx - 7 - cw;
+        let title = if self.title == "Cores" { "Consoles" } else { &self.title };
+        look::write(span, &FONT12, 23, (cx - 28).max(0), 0, title, &style.bar_ink, 0, bar);
+        look::write(span, &FONT12, cx, cw + 1, 0, self.clock.as_str(), &style.bar_ink, 0, bar);
+        look::write(span, &FONT12, bx, bw + 1, 0, battery.as_str(), &style.bar_ink, 0, bar);
+    }
+
     fn draw_status<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
+        if super::desktop::is(c.look) {
+            self.draw_window_status(span, c);
+            return;
+        }
         let bar = Rect::new(0, 0, self.screen.w, STATUS);
-        span.fill(bar, c.status_bg);
-        span.text_middle(&FONT12, 0, bar.w, 0, &self.title, c.status_fg, bar);
-        span.text(&FONT12, 4, 0, self.clock.as_str(), c.status_fg, bar);
+        // GB-437: the text first as its shadow, where the style has one.
+        let mut ink = c.status_fg;
+        if let Some(style) = c.look.style() {
+            look::draw(span, Rect::new(0, 0, bar.w, STATUS - 1), &style.bar);
+            span.fill(Rect::new(0, STATUS - 1, bar.w, 1), look::rgb(style.bar_line));
+            if let Some(shadow) = style.bar_ink.shadow {
+                self.status_text(span, bar, 1, look::rgb(shadow));
+            }
+            ink = look::rgb(style.bar_ink.text);
+        } else {
+            span.fill(bar, c.status_bg);
+        }
+        self.status_text(span, bar, 0, ink);
+        logo::draw_bar(span, bar.w, STATUS, &c.logo, c.status_rgb, self.logo);
+    }
+
+    fn status_text<P: Pixel>(&self, span: &mut Span<P>, bar: Rect, by: i32, color: P) {
+        span.text_middle(&FONT12, by, bar.w, by, &self.title, color, bar);
+        span.text(&FONT12, 4 + by, by, self.clock.as_str(), color, bar);
         let mut battery = StackStr::<8>::new();
         let _ = write!(battery, "{}%", self.battery);
-        let at = bar.w - 4 - FONT12.text_width(battery.as_str());
-        span.text(&FONT12, at, 0, battery.as_str(), c.status_fg, bar);
+        let at = bar.w - 4 - FONT12.text_width(battery.as_str()) + by;
+        span.text(&FONT12, at, by, battery.as_str(), color, bar);
         if self.charging {
             let label = "CHG";
-            span.text(&FONT12, at - 4 - FONT12.text_width(label), 0, label, c.status_fg, bar);
+            span.text(&FONT12, at - 4 - FONT12.text_width(label), by, label, color, bar);
         }
     }
 
@@ -350,9 +442,11 @@ mod tests {
 
     const SCREEN: Rect = Rect::new(0, 0, 240, 160);
     const COLORS: Colors<u8> = Colors {
+        look: crate::ui::look::Look::Flat,
+        bg_rgb: [0; 3],
         bg: 1, surface: 2, surface_alt: 3, highlight: 4, border: 5, border_dim: 6, text: 7,
         text_dim: 8, text_secondary: 9, icon: 10, fg: 11, fg_highlight: 12, fg_surface: 13, fg_accent: 27,
-        logo_face: 14, logo_shadow: 15, fg_rgba: [16, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
+        logo_face: 14, logo: crate::ui::logo::PLAIN, status_rgb: [0; 3], fg_rgba: [16, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
         border_rgb: [23, 0, 0], surface_rgb: [24, 0, 0], track_rgb: [25, 0, 0], level_rgb: [26, 0, 0],
     };
 
@@ -502,6 +596,17 @@ mod tests {
         c.set_note(None);
         assert_eq!(c.take_dirty(), Some((8, 32)));
         assert_eq!(line(&c, 20), [99; 240]);
+    }
+
+    #[test]
+    fn the_logo_marks_the_status_bar_only() {
+        let mut c = Chrome::new();
+        c.set_screen(Rect::new(0, 0, 240, 160));
+        c.take_dirty();
+        c.set_logo(super::logo::FULL);
+        assert_eq!(c.take_dirty(), Some((0, STATUS)));
+        c.set_logo(super::logo::FULL);
+        assert_eq!(c.take_dirty(), None);
     }
 
     #[test]

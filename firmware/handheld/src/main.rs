@@ -23,6 +23,8 @@ mod kvs;
 mod led;
 pub mod link;
 mod power;
+#[cfg(feature = "menu-probe")]
+mod menu_probe;
 #[cfg(feature = "scan-probe")]
 mod scan_probe;
 pub mod ui;
@@ -123,6 +125,10 @@ fn init() -> anyhow::Result<&'static mut UI> {
     // Setup UI
     let ui = UI::init(&mut device);
     link::log_memory_now("boot");
+    if let Some(sdcard) = device.sdcard.as_ref() {
+        // The worker reads the card's table, once it has nothing else to do.
+        sdcard.look_for_space();
+    }
     std::mem::drop(device);
 
     if let StartupAction::MainMenu = get_startup_action() {

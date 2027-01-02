@@ -175,6 +175,7 @@ fn dir() -> PathBuf {
 /// list as it was.
 fn write_list(name: &str, list: &[(u32, String)]) {
     use std::io::Write as _;
+    crate::util::free_space::finish();
     let path = dir().join(name);
     let tmp = crate::util::atomic_file::tmp_path(&path);
     let written = File::create(&tmp).and_then(|mut file| {
@@ -250,6 +251,9 @@ pub(crate) fn worker_open(turn: u32, console: Option<String>) {
 /// Read what the screen is missing.
 pub(crate) fn worker_read(turn: u32, wanted: Wanted) {
     if let Some(open) = files().as_mut() {
+        if wanted.edit.is_some() {
+            crate::util::free_space::finish();
+        }
         let started = std::time::Instant::now();
         let loaded = games_screen::read(&wanted, Path::new(BASE_DIR), &mut open.index, open.list.as_ref(), open.thumbs.as_mut());
         // GB-395: how long the card takes to look a text up, for the log.

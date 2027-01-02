@@ -23,6 +23,8 @@ pub(crate) fn carry_out(action: Option<tools_screen::Action>) {
         }
         Some(Action::MainMenu) => super::set_screen(ScreenId::MainMenu),
         Some(Action::StartUsb) => {
+            crate::ui::wallpaper::give_card_away();
+            crate::util::free_space::stop();
             usb::configure_usb(usb::UsbMode::ConsoleAndMassStorage).expect("USB setup failed");
         }
         Some(Action::EndUsb) => {

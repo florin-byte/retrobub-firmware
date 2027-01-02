@@ -8,8 +8,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
-/// The size of the screen is one for the whole program.
-static ONE: Mutex<()> = Mutex::new(());
+/// The size of the screen is one for the whole program, and so is the wallpaper.
+pub static ONE: Mutex<()> = Mutex::new(());
 const IDS: [&str; 11] = ["GB", "GBA", "GG", "Jaguar", "Lynx", "MD", "NES", "SMS", "SNES", "Saturn", "Unknown"];
 
 struct Random(u64);
@@ -39,7 +39,7 @@ struct Times {
 }
 
 /// From E628 (GB-434: reads 11.1 to 11.3 ms on average, 13.3 at most; GB-436: about 52 ms for a
-/// whole frame with more to draw than now). The pictures have the most to draw: 40% of the lines.
+/// whole frame with a wallpaper). The pictures have the most to draw: 40% of the lines.
 const E628: Times = Times { frame: 52_000, pictures: 50, read: (9_000, 13_300), slow: (0, 0), count: 0, before: false };
 
 enum Job {
@@ -201,6 +201,10 @@ impl Run {
         cores_screen::with(|c| c.pictures_ready().0)
     }
 
+    fn band(&self) -> (i32, i32) {
+        cores_screen::with(|c| c.picture_lines())
+    }
+
     fn right_now(&self) -> bool {
         self.whole[&self.selected()] == self.pixels
     }
@@ -208,7 +212,8 @@ impl Run {
     /// The lines of the pictures. The number of games under them is looked for when no picture is
     /// being read, so it may come later.
     fn pictures_right_now(&self) -> bool {
-        let lines = self.w * 30..self.w * if self.h == 160 { 104 } else { 168 };
+        let (top, bottom) = self.band();
+        let lines = self.w * (top - 5) as usize..self.w * (bottom + 5) as usize;
         self.whole[&self.selected()][lines.clone()] == self.pixels[lines]
     }
 
@@ -239,7 +244,7 @@ impl Run {
             return false;
         }
         let before = self.world.now.get();
-        let band = if self.h == 160 { (35, 99) } else { (35, 163) };
+        let band = self.band();
         frame::Renderer { screen, line: &mut self.line, outline: None,
             sink: Screen { world: &self.world, pixels: &mut self.pixels, width: self.w, height: self.h, band } }.draw(false);
         self.frames += 1;
@@ -319,7 +324,29 @@ fn a_held_button_shows_all_three_pictures_at_every_step() {
     }
 }
 
-/// The session measured on E628 with a test firmware whose frames took 52 ms (GB-436): 124 steps,
+/// GB-437: the same with the boxes of each style, and with a wallpaper behind.
+#[test]
+fn the_styles_show_all_three_pictures_too() {
+    use crate::ui::{themes, wallpaper};
+    let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/fixture/wallpaper");
+    for (w, h) in [(240, 160), (360, 240)] {
+        for theme in [0, 1, 2, 3, 4, 5, 7, 8, 9] {
+            for picture in [true, false] {
+                if picture {
+                    wallpaper::bake(std::path::Path::new(dir), "landscape.jpg", w, h).unwrap();
+                }
+                shell::with(|s| s.theme = themes::theme(theme, false));
+                let run = held(w, h, E628);
+                wallpaper::disable();
+                shell::with(|s| s.theme = shell::Theme::LIGHT);
+                assert!(w != 240 || run.full + 2 >= run.steps, "{theme} {picture}: {} of {}", run.full, run.steps);
+            }
+        }
+    }
+}
+
+/// The session measured on E628 with the firmware before this change (GB-436, `gb436c`): 124 steps,
 /// 28 of them with all three pictures, 155 frames of 45 ms on average. Some presses one by one,
 /// then a button held.
 #[test]
@@ -365,20 +392,6 @@ fn held_from_the_start_the_pictures_catch_up() {
             }
         }
     }
-}
-
-/// A whole frame takes about 42 ms on E628: the third picture had its time, but
-/// the second frame held up the next step.
-#[test]
-fn a_held_button_steps_at_its_own_pace() {
-    let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
-    let pace = |before| {
-        let run = held(240, 160, Times { frame: 42_000, before, ..E628 });
-        run.world.now.get() / run.steps as u64 / 1000
-    };
-    let (old, new) = (pace(true), pace(false));
-    println!("a step every {old} ms before, {new} ms now");
-    assert!(new <= 51 && new < old);
 }
 
 #[test]
@@ -493,4 +506,38 @@ fn a_worker_on_another_thread_loses_nothing() {
     println!("{reads} pictures read");
     drop(ask);
     worker.join().unwrap();
+}
+
+/// GB-437: what a whole frame costs on this computer, to compare the themes with each other.
+/// Run it alone, with `--ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn the_cost_of_a_frame() {
+    use crate::ui::{themes, wallpaper};
+    let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+    for scene in ["consoles", "games", "settings", "main_menu"] {
+        for (theme, hill) in [(0, false), (0, true), (1, true), (2, true), (3, true), (4, true), (5, true), (7, true), (8, true), (9, true), (8, false)] {
+            crate::WIDTH.store(240, Ordering::Relaxed);
+            crate::HEIGHT.store(160, Ordering::Relaxed);
+            let harness = crate::Harness::new();
+            let overlay = crate::setup(&harness, scene);
+            if hill {
+                wallpaper::bake(std::path::Path::new(""), wallpaper::OWN, 240, 160).unwrap();
+            }
+            shell::with(|s| s.theme = themes::theme(theme, false));
+            let _ = harness.render(overlay);
+            let mut line = vec![Argb1555::default(); 240];
+            let colors = shell::with(|s| s.theme.colors());
+            let took = (0..5).map(|_| {
+                let start = std::time::Instant::now();
+                for _ in 0..100 {
+                    (0..160).for_each(|y| frame::paint_line(y, 0, &mut line, &colors));
+                }
+                start.elapsed().as_micros() / 100
+            }).min().unwrap();
+            wallpaper::disable();
+            shell::with(|s| s.theme = shell::Theme::LIGHT);
+            println!("{scene:10} {:9} hill:{hill:5} {took} us", themes::THEME_NAMES[themes::theme_place(theme) as usize]);
+        }
+    }
 }

@@ -22,6 +22,12 @@ mod ui {
     // GB-434: compile the card parser and fixed-buffer loader unchanged on the host.
     #[path = "../../../../src/ui/card_theme.rs"]
     pub mod card_theme;
+    #[path = "../../../../src/ui/look.rs"]
+    pub mod look;
+    #[path = "../../../../src/ui/desktop.rs"]
+    pub mod desktop;
+    #[path = "../../../../src/ui/themes.rs"]
+    pub mod themes;
     #[path = "../../../../src/ui/pixel.rs"]
     pub mod pixel;
     #[path = "../../../../src/ui/shell.rs"]
@@ -74,6 +80,10 @@ mod ui {
     pub mod game_screen;
     #[path = "../../../../src/ui/game_pages.rs"]
     pub mod game_pages;
+    #[path = "../../../../src/ui/logo.rs"]
+    pub mod logo;
+    #[path = "../../../../src/ui/logo_data.rs"]
+    mod logo_data;
     #[path = "../../../../src/ui/main_menu_screen.rs"]
     pub mod main_menu_screen;
     #[path = "../../../../src/ui/setup_screen.rs"]
@@ -84,10 +94,20 @@ mod ui {
     pub mod route;
     #[path = "../../../../src/ui/power_menu.rs"]
     pub mod power_menu;
+    #[path = "../../../../src/ui/wallpaper.rs"]
+    pub mod wallpaper;
 }
 
+#[path = "../../../src/util/jpeg.rs"]
+mod jpeg;
+mod util {
+    pub(crate) use crate::jpeg;
+}
 #[cfg(test)]
 mod carousel_tests;
+#[cfg(test)]
+mod wallpaper_tests;
+
 mod fontgen;
 
 #[path = "../../../src/util/png_thumb.rs"]
@@ -235,7 +255,234 @@ unsafe impl GlobalAlloc for Counting {
 static ALLOCATOR: Counting = Counting;
 
 /// Scene names, in the order they are run.
+const DESKTOP_CHANGES: &[(&str, usize)] = &[
+    ("easy_menu+hill+Desktop+footerpower", 689760),
+    ("easy_menu+hill+Desktop+footerpower@rev4", 1427760),
+    ("easy_menu+hill+Desktop-night+footerpower", 689760),
+    ("easy_menu+hill+Desktop-night+footerpower@rev4", 1427760),
+    ("easy_menu+hill+Desktop+desktop-settings", 995040),
+    ("easy_menu+hill+Desktop+desktop-settings@rev4", 2126880),
+    ("easy_menu+hill+Desktop-night+desktop-settings", 995040),
+    ("easy_menu+hill+Desktop-night+desktop-settings@rev4", 2126880),
+    ("main_menu+hill+Desktop+footerpower", 689760),
+    ("main_menu+hill+Desktop+footerpower@rev4", 1427760),
+    ("main_menu+hill+Desktop-night+footerpower", 689760),
+    ("main_menu+hill+Desktop-night+footerpower@rev4", 1427760),
+    ("main_menu+hill+Desktop+desktop-settings", 1035120),
+    ("main_menu+hill+Desktop+desktop-settings@rev4", 2176200),
+    ("main_menu+hill+Desktop-night+desktop-settings", 1035120),
+    ("main_menu+hill+Desktop-night+desktop-settings@rev4", 2176200),
+    ("easy_menu_nocard+hill+Desktop+footerpower", 662400),
+    ("easy_menu_nocard+hill+Desktop+footerpower@rev4", 1377360),
+    ("easy_menu_nocard+hill+Desktop-night+footerpower", 662400),
+    ("easy_menu_nocard+hill+Desktop-night+footerpower@rev4", 1377360),
+    ("easy_menu_nocard+hill+Desktop+desktop-settings", 1008480),
+    ("easy_menu_nocard+hill+Desktop+desktop-settings@rev4", 2121840),
+    ("easy_menu_nocard+hill+Desktop-night+desktop-settings", 1008480),
+    ("easy_menu_nocard+hill+Desktop-night+desktop-settings@rev4", 2121840),
+    ("easy_menu+hill+Desktop+desktop-play", 999840),
+    ("easy_menu+hill+Desktop+desktop-power", 695520),
+    ("easy_menu+hill+Desktop+closed+dpad-right", 979200),
+    ("easy_menu_nocard+hill+Desktop+closed", 1000320),
+    ("main_menu+hill+Desktop+power@rev4", 1427760),
+    ("main_menu+hill+Desktop-night+power", 689760),
+    ("main_menu+hill+Desktop-night+power@rev4", 1427760),
+    ("easy_menu+hill+Desktop+closed@rev4", 2078640),
+    ("easy_menu+hill+Desktop-night+closed", 988800),
+    ("easy_menu+hill+Desktop-night+closed@rev4", 2078640),
+    ("easy_menu+hill+Desktop", 1027200),
+    ("easy_menu+hill+Desktop@rev4", 2165040),
+    ("easy_menu+hill+Desktop-night", 1027200),
+    ("easy_menu+hill+Desktop-night@rev4", 2165040),
+    ("main_menu+hill+Desktop", 1066080),
+    ("main_menu+hill+Desktop@rev4", 2213280),
+    ("main_menu+hill+Desktop-night", 1066080),
+    ("main_menu+hill+Desktop-night@rev4", 2213280),
+    ("easy_menu_nocard+hill+Desktop", 1038720),
+    ("easy_menu_nocard+hill+Desktop@rev4", 2162880),
+    ("easy_menu_nocard+hill+Desktop-night", 1038720),
+    ("easy_menu_nocard+hill+Desktop-night@rev4", 2162880),
+    ("main_menu_nocard+hill+Desktop", 1038720),
+    ("main_menu_nocard+hill+Desktop@rev4", 2162880),
+    ("main_menu_nocard+hill+Desktop-night", 1038720),
+    ("main_menu_nocard+hill+Desktop-night@rev4", 2162880),
+    ("consoles+hill+Desktop", 1113600),
+    ("consoles+hill+Desktop@rev4", 2448000),
+    ("consoles+hill+Desktop-night", 1113600),
+    ("consoles+hill+Desktop-night@rev4", 2448000),
+    ("games+hill+Desktop", 788308),
+    ("games+hill+Desktop@rev4", 1684948),
+    ("games+hill+Desktop-night", 788308),
+    ("games+hill+Desktop-night@rev4", 1684948),
+    ("games_search+hill+Desktop", 891936),
+    ("games_search+hill+Desktop@rev4", 1878816),
+    ("games_search+hill+Desktop-night", 891936),
+    ("games_search+hill+Desktop-night@rev4", 1878816),
+    ("lists+hill+Desktop", 1285448),
+    ("lists+hill+Desktop@rev4", 2873288),
+    ("lists+hill+Desktop-night", 1285448),
+    ("lists+hill+Desktop-night@rev4", 2873288),
+    ("settings+hill+Desktop", 1195920),
+    ("settings+hill+Desktop@rev4", 2494440),
+    ("settings+hill+Desktop-night", 1195920),
+    ("settings+hill+Desktop-night@rev4", 2494440),
+    ("settings_choice+hill+Desktop", 1135440),
+    ("settings_choice+hill+Desktop@rev4", 2403720),
+    ("settings_choice+hill+Desktop-night", 1135440),
+    ("settings_choice+hill+Desktop-night@rev4", 2403720),
+    ("tools+hill+Desktop", 749760),
+    ("tools+hill+Desktop@rev4", 1643040),
+    ("tools+hill+Desktop-night", 749760),
+    ("tools+hill+Desktop-night@rev4", 1643040),
+    ("about+hill+Desktop", 896160),
+    ("about+hill+Desktop@rev4", 2006640),
+    ("about+hill+Desktop-night", 896160),
+    ("about+hill+Desktop-night@rev4", 2006640),
+    ("cores_40+hill+Desktop", 926880),
+    ("cores_40+hill+Desktop@rev4", 2028600),
+    ("cores_40+hill+Desktop-night", 926880),
+    ("cores_40+hill+Desktop-night@rev4", 2028600),
+    ("files_ask+hill+Desktop", 856320),
+    ("files_ask+hill+Desktop@rev4", 1860480),
+    ("files_ask+hill+Desktop-night", 856320),
+    ("files_ask+hill+Desktop-night@rev4", 1860480),
+    ("main_menu+hill+Desktop+power", 689760),
+    ("easy_menu+hill+Desktop+closed", 988800),
+    ("easy_menu+hill+Desktop+closed+low", 984480),
+    ("easy_menu+hill+Desktop+dpad-down", 1027200),
+    ("easy_menu+hill+Desktop+dpad-up", 1047840),
+    ("easy_menu+hill+Desktop+dpad-right", 1017600),
+    ("easy_menu+hill+Desktop+dpad-down+dpad-right", 1017600),
+    ("easy_menu+hill+Desktop+low+chg", 1018560),
+    ("easy_menu+Desktop", 1027200),
+    ("easy_menu+Desktop@rev4", 2165040),
+    ("easy_menu+Desktop-night", 1027200),
+    ("easy_menu+Desktop-night@rev4", 2165040),
+    ("easy_menu+busy+Desktop", 1027200),
+    ("easy_menu+busy+Desktop@rev4", 2165040),
+    ("easy_menu+busy+Desktop-night", 1027200),
+    ("easy_menu+busy+Desktop-night@rev4", 2165040),
+    ("easy_menu+wall+Desktop", 1027200),
+    ("easy_menu+wall+Desktop@rev4", 2165040),
+    ("easy_menu+wall+Desktop-night", 1027200),
+    ("easy_menu+wall+Desktop-night@rev4", 2165040),
+];
+
 const SCENES: &[&str] = &[
+    // GB-438: Desktop windows and menu at both sizes.
+    "easy_menu+hill+Desktop+footerpower",
+    "easy_menu+hill+Desktop+footerpower@rev4",
+    "easy_menu+hill+Desktop-night+footerpower",
+    "easy_menu+hill+Desktop-night+footerpower@rev4",
+    "easy_menu+hill+Desktop+desktop-settings",
+    "easy_menu+hill+Desktop+desktop-settings@rev4",
+    "easy_menu+hill+Desktop-night+desktop-settings",
+    "easy_menu+hill+Desktop-night+desktop-settings@rev4",
+    "main_menu+hill+Desktop+footerpower",
+    "main_menu+hill+Desktop+footerpower@rev4",
+    "main_menu+hill+Desktop-night+footerpower",
+    "main_menu+hill+Desktop-night+footerpower@rev4",
+    "main_menu+hill+Desktop+desktop-settings",
+    "main_menu+hill+Desktop+desktop-settings@rev4",
+    "main_menu+hill+Desktop-night+desktop-settings",
+    "main_menu+hill+Desktop-night+desktop-settings@rev4",
+    "easy_menu_nocard+hill+Desktop+footerpower",
+    "easy_menu_nocard+hill+Desktop+footerpower@rev4",
+    "easy_menu_nocard+hill+Desktop-night+footerpower",
+    "easy_menu_nocard+hill+Desktop-night+footerpower@rev4",
+    "easy_menu_nocard+hill+Desktop+desktop-settings",
+    "easy_menu_nocard+hill+Desktop+desktop-settings@rev4",
+    "easy_menu_nocard+hill+Desktop-night+desktop-settings",
+    "easy_menu_nocard+hill+Desktop-night+desktop-settings@rev4",
+    "easy_menu+hill+Desktop+desktop-play",
+    "easy_menu+hill+Desktop+desktop-power",
+    "easy_menu+hill+Desktop+closed+dpad-right",
+    "easy_menu_nocard+hill+Desktop+closed",
+
+    "main_menu+hill+Desktop+power@rev4",
+    "main_menu+hill+Desktop-night+power",
+    "main_menu+hill+Desktop-night+power@rev4",
+    "easy_menu+hill+Desktop+closed@rev4",
+    "easy_menu+hill+Desktop-night+closed",
+    "easy_menu+hill+Desktop-night+closed@rev4",
+
+    "easy_menu+hill+Desktop",
+    "easy_menu+hill+Desktop@rev4",
+    "easy_menu+hill+Desktop-night",
+    "easy_menu+hill+Desktop-night@rev4",
+    "main_menu+hill+Desktop",
+    "main_menu+hill+Desktop@rev4",
+    "main_menu+hill+Desktop-night",
+    "main_menu+hill+Desktop-night@rev4",
+    "easy_menu_nocard+hill+Desktop",
+    "easy_menu_nocard+hill+Desktop@rev4",
+    "easy_menu_nocard+hill+Desktop-night",
+    "easy_menu_nocard+hill+Desktop-night@rev4",
+    "main_menu_nocard+hill+Desktop",
+    "main_menu_nocard+hill+Desktop@rev4",
+    "main_menu_nocard+hill+Desktop-night",
+    "main_menu_nocard+hill+Desktop-night@rev4",
+    "consoles+hill+Desktop",
+    "consoles+hill+Desktop@rev4",
+    "consoles+hill+Desktop-night",
+    "consoles+hill+Desktop-night@rev4",
+    "games+hill+Desktop",
+    "games+hill+Desktop@rev4",
+    "games+hill+Desktop-night",
+    "games+hill+Desktop-night@rev4",
+    "games_search+hill+Desktop",
+    "games_search+hill+Desktop@rev4",
+    "games_search+hill+Desktop-night",
+    "games_search+hill+Desktop-night@rev4",
+    "lists+hill+Desktop",
+    "lists+hill+Desktop@rev4",
+    "lists+hill+Desktop-night",
+    "lists+hill+Desktop-night@rev4",
+    "settings+hill+Desktop",
+    "settings+hill+Desktop@rev4",
+    "settings+hill+Desktop-night",
+    "settings+hill+Desktop-night@rev4",
+    "settings_choice+hill+Desktop",
+    "settings_choice+hill+Desktop@rev4",
+    "settings_choice+hill+Desktop-night",
+    "settings_choice+hill+Desktop-night@rev4",
+    "tools+hill+Desktop",
+    "tools+hill+Desktop@rev4",
+    "tools+hill+Desktop-night",
+    "tools+hill+Desktop-night@rev4",
+    "about+hill+Desktop",
+    "about+hill+Desktop@rev4",
+    "about+hill+Desktop-night",
+    "about+hill+Desktop-night@rev4",
+    "cores_40+hill+Desktop",
+    "cores_40+hill+Desktop@rev4",
+    "cores_40+hill+Desktop-night",
+    "cores_40+hill+Desktop-night@rev4",
+    "files_ask+hill+Desktop",
+    "files_ask+hill+Desktop@rev4",
+    "files_ask+hill+Desktop-night",
+    "files_ask+hill+Desktop-night@rev4",
+    "main_menu+hill+Desktop+power",
+    "easy_menu+hill+Desktop+closed",
+    "easy_menu+hill+Desktop+closed+low",
+    "easy_menu+hill+Desktop+dpad-down",
+    "easy_menu+hill+Desktop+dpad-up",
+    "easy_menu+hill+Desktop+dpad-right",
+    "easy_menu+hill+Desktop+dpad-down+dpad-right",
+    "easy_menu+hill+Desktop+low+chg",
+    "easy_menu+Desktop",
+    "easy_menu+Desktop@rev4",
+    "easy_menu+Desktop-night",
+    "easy_menu+Desktop-night@rev4",
+    "easy_menu+busy+Desktop",
+    "easy_menu+busy+Desktop@rev4",
+    "easy_menu+busy+Desktop-night",
+    "easy_menu+busy+Desktop-night@rev4",
+    "easy_menu+wall+Desktop",
+    "easy_menu+wall+Desktop@rev4",
+    "easy_menu+wall+Desktop-night",
+    "easy_menu+wall+Desktop-night@rev4",
+
     "main_menu",
     "main_menu_power",
     "main_menu_dark",
@@ -475,16 +722,7 @@ const SCENES: &[&str] = &[
     "game_room_dark",
     "game_room_search@rev4",
     "game_room_found@rev4",
-    // GB-343: the rest of the main menu, before it moves to the firmware: at boot (transparent, over
-    // the logo animation of the FPGA), each button focused, without a card, the rev4 size, and the
-    // ways back to it (from Settings and Tools: on the button that was pressed; from the power menu:
-    // as it was).
-    "main_menu_boot",
-    "main_menu_boot@rev4",
-    "main_menu_boot_down",
-    "main_menu_boot_nocard",
-    "main_menu_boot_end",
-    "main_menu_boot_power",
+    // GB-343: the rest of the main menu, before it moves to the firmware.
     "main_menu@rev4",
     "main_menu_cores",
     "main_menu_settings",
@@ -638,6 +876,284 @@ const SCENES: &[&str] = &[
     "lists_keep",
     "games+vol50",
     "games+note",
+    // GB-436: a wallpaper behind the menus: a calm picture and a busy one. A game is without.
+    // GB-437: the themes with a style of their own, and older ones with their panels.
+    "easy_menu+hill+GameBub",
+    "easy_menu+hill+DMG-night",
+    "easy_menu+hill+GBC",
+    "easy_menu+hill+GBA-night",
+    "easy_menu+hill+NES",
+    "consoles+hill+GameBub-night",
+    "consoles+hill+GBC-night",
+    "consoles+hill+GBA",
+    "consoles+hill+NES-night",
+    "consoles+hill+Sky",
+    "games+hill+GameBub",
+    "games+hill+DMG-night",
+    "games+hill+GBC",
+    "games+hill+GBA-night",
+    "games+hill+NES",
+    "games+hill+Sky-night",
+    "games_held+hill+GameBub-night",
+    "games_held+hill+DMG",
+    "games_held+hill+GBC-night",
+    "games_held+hill+GBA",
+    "games_held+hill+NES-night",
+    "games_held+hill+Sky",
+    "games_search+hill+GameBub",
+    "games_search+hill+DMG-night",
+    "games_search+hill+GBC",
+    "games_search+hill+GBA-night",
+    "games_search+hill+NES",
+    "lists+hill+GameBub-night",
+    "lists+hill+DMG",
+    "lists+hill+GBC-night",
+    "lists+hill+GBA",
+    "lists+hill+NES-night",
+    "lists+hill+Sky",
+    "lists_tiles+hill+GameBub",
+    "lists_tiles+hill+DMG-night",
+    "lists_tiles+hill+GBC",
+    "lists_tiles+hill+GBA-night",
+    "lists_tiles+hill+NES",
+    "settings+hill+GameBub-night",
+    "settings+hill+DMG",
+    "settings+hill+GBC-night",
+    "settings+hill+GBA",
+    "settings+hill+NES-night",
+    "settings+hill+Sky",
+    "settings_choice+hill+GameBub",
+    "settings_choice+hill+DMG-night",
+    "settings_choice+hill+GBC",
+    "settings_choice+hill+GBA-night",
+    "settings_choice+hill+NES",
+    "settings_b_date_hour+hill+GameBub-night",
+    "settings_b_date_hour+hill+DMG",
+    "settings_b_date_hour+hill+GBC-night",
+    "settings_b_date_hour+hill+GBA",
+    "settings_b_date_hour+hill+NES-night",
+    "settings_b_date_hour+hill+Sky",
+    "tools+hill+GameBub",
+    "tools+hill+DMG-night",
+    "tools+hill+GBC",
+    "tools+hill+GBA-night",
+    "tools+hill+NES",
+    "tools+hill+Sky-night",
+    "about+hill+GameBub-night",
+    "about+hill+DMG",
+    "about+hill+GBC-night",
+    "about+hill+GBA",
+    "about+hill+NES-night",
+    "about+hill+Sky",
+    "cores_40+hill+GameBub",
+    "cores_40+hill+DMG-night",
+    "cores_40+hill+GBC",
+    "cores_40+hill+GBA-night",
+    "cores_40+hill+NES",
+    "cores_40+hill+Sky-night",
+    "files_ask+hill+GameBub-night",
+    "files_ask+hill+DMG",
+    "files_ask+hill+GBC-night",
+    "files_ask+hill+GBA",
+    "files_ask+hill+NES-night",
+    "files_ask+hill+Sky",
+    "easy_menu+GameBub",
+    "easy_menu+DMG-night",
+    "easy_menu+GBC",
+    "easy_menu+GBA-night",
+    "easy_menu+NES",
+    "easy_menu+Sky-night",
+    "main_menu+GameBub-night",
+    "main_menu+DMG",
+    "main_menu+GBC-night",
+    "main_menu+GBA",
+    "main_menu+NES-night",
+    "main_menu+Sky",
+    "consoles+GameBub",
+    "consoles+DMG-night",
+    "consoles+GBC",
+    "consoles+GBA-night",
+    "consoles+NES",
+    "consoles+Sky-night",
+    "games+GameBub-night",
+    "games+DMG",
+    "games+GBC-night",
+    "games+GBA",
+    "games+NES-night",
+    "games+Sky",
+    "easy_menu+hill+GameBub-night",
+    "easy_menu+GameBub-night",
+    "easy_menu+hill+GameBub@rev4",
+    "consoles+hill+GameBub-night@rev4",
+    "games+hill+GameBub@rev4",
+    "settings+hill+GameBub-night@rev4",
+    "easy_menu+GameBub@rev4",
+    "main_menu+hill+GameBub+power",
+    "games+hill+GameBub-night+note",
+    "easy_menu+DMG",
+    "easy_menu+hill+DMG-night@rev4",
+    "consoles+hill+DMG@rev4",
+    "games+hill+DMG-night@rev4",
+    "settings+hill+DMG@rev4",
+    "easy_menu+DMG-night@rev4",
+    "main_menu+hill+DMG-night+power",
+    "games+hill+DMG+note",
+    "easy_menu+hill+GBC-night",
+    "easy_menu+GBC-night",
+    "easy_menu+hill+GBC@rev4",
+    "consoles+hill+GBC-night@rev4",
+    "games+hill+GBC@rev4",
+    "settings+hill+GBC-night@rev4",
+    "easy_menu+GBC@rev4",
+    "main_menu+hill+GBC+power",
+    "games+hill+GBC-night+note",
+    "easy_menu+hill+GBA",
+    "easy_menu+GBA",
+    "easy_menu+hill+GBA-night@rev4",
+    "consoles+hill+GBA@rev4",
+    "games+hill+GBA-night@rev4",
+    "settings+hill+GBA@rev4",
+    "easy_menu+GBA-night@rev4",
+    "main_menu+hill+GBA-night+power",
+    "games+hill+GBA+note",
+    "easy_menu+hill+NES-night",
+    "easy_menu+NES-night",
+    "easy_menu+hill+NES@rev4",
+    "consoles+hill+NES-night@rev4",
+    "games+hill+NES@rev4",
+    "settings+hill+NES-night@rev4",
+    "easy_menu+NES@rev4",
+    "main_menu+hill+NES+power",
+    "games+hill+NES-night+note",
+    "easy_menu+hill+Sky",
+    "easy_menu+Sky",
+    "easy_menu+hill+Sky-night@rev4",
+    "consoles+hill+Sky@rev4",
+    "games+hill+Sky-night@rev4",
+    "settings+hill+Sky@rev4",
+    "easy_menu+Sky-night@rev4",
+    "main_menu+hill+Sky-night+power",
+    "games+hill+Sky+note",
+    "main_menu+logobar",
+    "main_menu+logobar+chg",
+    "main_menu+logobar+note",
+    "easy_menu+hill+Royal+logocenter",
+    "easy_menu+Glass+logobar",
+    "easy_menu+hill+Picnic-night+logocenter@rev4",
+    "main_menu+hill",
+    "main_menu_dark+hill",
+    "easy_menu+logobar@rev4",
+    "easy_menu+hill+Sky+low",
+    "easy_menu+hill+Royal",
+    "easy_menu+hill+Glass-night",
+    "easy_menu+hill+Picnic",
+    "consoles+hill+Royal-night",
+    "consoles+hill+Glass",
+    "consoles+hill+Picnic-night",
+    "games+hill+Royal",
+    "games+hill+Glass-night",
+    "games+hill+Picnic",
+    "games_held+hill+Royal-night",
+    "games_held+hill+Glass",
+    "games_held+hill+Picnic-night",
+    "games_search+hill+Royal",
+    "games_search+hill+Glass-night",
+    "games_search+hill+Picnic",
+    "lists+hill+Royal-night",
+    "lists+hill+Glass",
+    "lists+hill+Picnic-night",
+    "lists_tiles+hill+Royal",
+    "lists_tiles+hill+Glass-night",
+    "lists_tiles+hill+Picnic",
+    "settings+hill+Royal-night",
+    "settings+hill+Glass",
+    "settings+hill+Picnic-night",
+    "settings_choice+hill+Royal",
+    "settings_choice+hill+Glass-night",
+    "settings_choice+hill+Picnic",
+    "settings_b_date_hour+hill+Royal-night",
+    "settings_b_date_hour+hill+Glass",
+    "settings_b_date_hour+hill+Picnic-night",
+    "tools+hill+Royal",
+    "tools+hill+Glass-night",
+    "tools+hill+Picnic",
+    "about+hill+Royal-night",
+    "about+hill+Glass",
+    "about+hill+Picnic-night",
+    "cores_40+hill+Royal",
+    "cores_40+hill+Glass-night",
+    "cores_40+hill+Picnic",
+    "files_ask+hill+Royal-night",
+    "files_ask+hill+Glass",
+    "files_ask+hill+Picnic-night",
+    "main_menu+hill+Royal+power",
+    "main_menu+hill+Glass-night+power",
+    "main_menu+hill+Picnic+power",
+    "games+hill+Royal-night+note",
+    "games+hill+Glass+note",
+    "games+hill+Picnic-night+note",
+    "consoles+Royal-night",
+    "consoles+Glass",
+    "consoles+Picnic",
+    "games+Royal-night",
+    "games+Glass",
+    "games+Picnic",
+    "main_menu+Royal-night",
+    "main_menu+Glass",
+    "main_menu+Picnic",
+    "easy_menu+hill+Royal@rev4",
+    "easy_menu+hill+Glass-night@rev4",
+    "easy_menu+hill+Picnic@rev4",
+    "consoles+hill+Royal@rev4",
+    "consoles+hill+Glass-night@rev4",
+    "consoles+hill+Picnic@rev4",
+    "games+hill+Royal@rev4",
+    "games+hill+Glass-night@rev4",
+    "games+hill+Picnic@rev4",
+    "lists+hill+Royal@rev4",
+    "lists+hill+Glass-night@rev4",
+    "lists+hill+Picnic@rev4",
+    "settings+hill+Royal@rev4",
+    "settings+hill+Glass-night@rev4",
+    "settings+hill+Picnic@rev4",
+    "tools+hill+Royal@rev4",
+    "tools+hill+Glass-night@rev4",
+    "tools+hill+Picnic@rev4",
+    "easy_menu+hill+DMG",
+    "easy_menu+hill+Sky-night",
+    "consoles+hill+DMG",
+    "consoles+hill+Sky-night",
+    "games_search+hill+DMG",
+    "games_search+hill+Sky-night",
+    "settings_choice+hill+DMG",
+    "settings_choice+hill+Sky-night",
+    "lists_tiles+hill+DMG",
+    "lists_tiles+hill+Sky-night",
+    "easy_menu+wall",
+    "easy_menu+wall@rev4",
+    "main_menu+wall",
+    "main_menu_dark+wall",
+    "main_menu+wall+power",
+    "games+wall",
+    "games+wall@rev4",
+    "games+busy",
+    "games_dark+busy",
+    "games+wall+note",
+    "games_held+wall",
+    "games_search+wall",
+    "lists+wall",
+    "lists_dark+busy",
+    "lists_deleted+wall",
+    "lists_tiles+busy",
+    "consoles+wall",
+    "consoles+wall@rev4",
+    "consoles_dark+busy",
+    "cores_40+wall",
+    "settings+wall",
+    "settings_choice+busy",
+    "about+wall",
+    "tools+wall",
+    "game_menu+wall",
     // GB-344: the Setup screen, before it moves to the firmware. Its first page (transparent, over
     // the logo of the FPGA), the six pages of the controls with what blinks on them shown and
     // hidden, the legal page scrolled, the last page, and the ways back and out.
@@ -758,7 +1274,6 @@ const SCENES: &[&str] = &[
     "main_menu_dark+vol50",
     "main_menu_dark+vol5",
     "main_menu_dark+bri100",
-    "main_menu_boot+vol50",
     "main_menu+vol50+power",
     "game_cheats+vol50",
     "game_closed+vol50@rev4",
@@ -827,7 +1342,6 @@ const SCENES: &[&str] = &[
     "cores_40_dark+power",
     "settings_dark+pup",
     "tools_dark+power",
-    "main_menu_boot+pup",
     "main_menu+vol50+pup",
     "main_menu+note+pup2",
     "settings+pup@rev4",
@@ -1090,7 +1604,7 @@ impl route::Host for Stub {
             Some(Action::Cores) => set_screen(ScreenId::Cores),
             Some(Action::Settings) => set_screen(ScreenId::Settings),
             Some(Action::Tools) => set_screen(ScreenId::Tools),
-            Some(Action::RunCartridge) | None => {}
+            Some(Action::RunCartridge | Action::Power) | None => {}
         }
     }
     fn tools(&mut self, action: Option<tools_screen::Action>) {
@@ -1235,7 +1749,6 @@ impl Harness {
         // As on the console, a game is entered from the list of cores, after the main menu (GB-357:
         // the hidden menu then differs from the game in transparency, which must draw nothing).
         set_screen(ScreenId::MainMenu);
-        shell::with(|s| s.end_boot_transparency());
         self.sync();
         set_screen(ScreenId::Cores);
         self.sync();
@@ -1714,6 +2227,23 @@ fn settings_b() -> Vec<Row> {
     ]
 }
 
+fn look_settings() -> Vec<Row> {
+    use settings_screen::Kind;
+    let list = |name: &str, names: &'static [&'static str], at: i32| row(name, Kind::List(Choices::Fixed(names), at));
+    vec![
+        row("Date and Time", Kind::Date(DateTime { year: 2027, month: 1, day: 2, hour: 12, min: 34 })),
+        list("Time Zone", &["UTC+2"], 0),
+        list("Daylight Saving", &["Europe"], 0),
+        row("24-Hour Clock", Kind::Checkbox(true)),
+        list("Theme", crate::ui::themes::THEME_NAMES, 6),
+        row("Dark Mode", Kind::Checkbox(false)),
+        list("Wallpaper", &["None", "Green hill"], 1),
+        list("Menu Logo", crate::ui::logo::Place::NAMES, 0),
+        list("Menu", &["Classic", "Easy"], 1),
+        list("Lists", &["Covers", "Tags", "Tiles"], 0),
+    ]
+}
+
 fn system_settings() -> Vec<Row> {
     use settings_screen::Kind;
     let mut v = vec![
@@ -1860,6 +2390,51 @@ fn over(h: &Harness, part: &str) {
         });
     } else {
         match part {
+            // GB-436: as the Settings do it, from a folder of its own.
+            "wall" | "busy" => {
+                let (w, height) = size();
+                let dir = std::env::temp_dir().join(format!("ui_wall_{}", std::process::id()));
+                fs::create_dir_all(&dir).unwrap();
+                let name = if part == "wall" { "landscape.jpg" } else { "busy.jpg" };
+                // UI_THEME: the colors of a file like the card's /settings/theme.txt, to look at.
+                if let Ok(file) = std::env::var("UI_THEME") {
+                    let card = ui::card_theme::parse(&fs::read(&file).unwrap()).unwrap_or_else(|_| panic!("{file}"));
+                    shell::with(|s| s.theme = card.theme(false));
+                }
+                // UI_WALL: another picture, to look at.
+                let from = std::env::var("UI_WALL").unwrap_or(format!("{}/fixture/wallpaper/{name}", env!("CARGO_MANIFEST_DIR")));
+                fs::copy(from, dir.join(name)).unwrap();
+                ui::wallpaper::bake(&dir, name, w, height).unwrap();
+                let _ = fs::remove_dir_all(&dir);
+            }
+            "hill" => {
+                let (w, h) = size();
+                ui::wallpaper::bake(std::path::Path::new(""), ui::wallpaper::OWN, w, h).unwrap();
+            }
+            // GB-437: a theme of the firmware by its name, and its night.
+            part if part.starts_with(char::is_uppercase) => {
+                let (name, dark) = part.strip_suffix("-night").map_or((part, false), |name| (name, true));
+                let place = ui::themes::THEME_NAMES.iter().position(|n| n.replace(' ', "") == name).unwrap_or_else(|| panic!("{name}"));
+                let theme = ui::themes::theme(ui::themes::theme_at(place as i32), dark);
+                shell::with(|s| s.theme = theme);
+            }
+            "closed" => h.keys(&["b"]),
+            "footerpower" => {
+                if shell::with(|s| s.easy && s.mounted) { h.keys(&["up"]); }
+                h.keys(&["down", "a"]);
+            }
+            "desktop-settings" => {
+                settings_page(system_settings());
+                h.keys(&["b", "right", "a"]);
+            },
+            "desktop-play" => {
+                games_card(40, true, &[]);
+                h.keys(&["b", "a"]);
+            },
+            "desktop-power" => h.keys(&["b", "up", "down", "a"]),
+            "dpad-down" => h.keys(&["down"]),
+            "dpad-up" => h.keys(&["up"]),
+            "dpad-right" => h.keys(&["right"]),
             "note" => chrome::with(|c| c.set_note(Some("Saved state 1".into()))),
             "notelong" => chrome::with(|c| c.set_note(Some("Firmware updated to 1.2.3-retrobub.4".into()))),
             "chg" => chrome::with(|c| c.set_battery(100, true)),
@@ -1868,6 +2443,9 @@ fn over(h: &Harness, part: &str) {
                 c.set_clock("9:05 PM");
             }),
             "full" => chrome::with(|c| c.set_battery(100, false)),
+            // GB-437: the setting of the logo.
+            "logobar" => shell::with(|s| s.logo = ui::logo::Place::Bar),
+            "logocenter" => shell::with(|s| s.logo = ui::logo::Place::Center),
             "power" => h.keys(&["Power"]),
             "pup" => h.keys(&["Power", "up"]),
             "pup2" => h.keys(&["Power", "up", "up", "up"]),
@@ -1900,7 +2478,6 @@ fn setup(h: &Harness, scene: &str) -> bool {
             }
             shell::with(|sh| sh.easy = true);
             set_screen(ScreenId::MainMenu);
-            shell::with(|s| s.end_boot_transparency());
             h.keys(&["right", "a"]);
             let named = |ids: &[(&str, &str, &str)]| {
                 ids.iter()
@@ -2023,7 +2600,6 @@ fn setup(h: &Harness, scene: &str) -> bool {
                 sh.easy = true;
             });
             set_screen(ScreenId::MainMenu);
-            shell::with(|s| s.end_boot_transparency());
             if s.ends_with("_dark") {
                 h.dark();
             }
@@ -2046,21 +2622,12 @@ fn setup(h: &Harness, scene: &str) -> bool {
         }
         s if s.starts_with("main_menu") => {
             shell::with(|sh| sh.mounted = !s.contains("nocard"));
-            // At boot the menu is the first screen, without being entered: it is transparent.
-            if !s.starts_with("main_menu_boot") {
-                set_screen(ScreenId::MainMenu);
-                shell::with(|s| s.end_boot_transparency());
-            }
+            set_screen(ScreenId::MainMenu);
             if s.ends_with("_dark") {
                 h.dark();
             }
             match s {
-                "main_menu_power" | "main_menu_boot_power" => h.keys(&["Power"]),
-                "main_menu_boot_down" => h.keys(&["down"]),
-                // With another theme than the light one, the menu takes its own colors after the animation.
-                "main_menu_boot_end" => {
-                    shell::with(|s| s.end_boot_transparency());
-                }
+                "main_menu_power" => h.keys(&["Power"]),
                 "main_menu_cores" => h.keys(&["right"]),
                 "main_menu_settings" => h.keys(&["down"]),
                 "main_menu_tools" | "main_menu_tools_dark" => h.keys(&["right", "down"]),
@@ -2346,6 +2913,17 @@ fn setup(h: &Harness, scene: &str) -> bool {
                 "settings_end" => h.keys(&["down"; 15]),
                 "settings_power" => h.keys(&["down", "down", "Power"]),
                 _ => h.keys(&["down", "down"]),
+            }
+        }
+        // For the pictures of the README: what the menus look like, in the rows of the Settings' General page.
+        "settings_look" | "settings_look_theme" => {
+            settings_page(look_settings());
+            set_screen(ScreenId::Settings);
+            h.sync();
+            h.keys(&["down"; 7]);
+            h.keys(&["up"]);
+            if scene == "settings_look_theme" {
+                h.keys(&["up", "up", "a"]);
             }
         }
         s if s.starts_with("settings_b") => {
@@ -2699,7 +3277,13 @@ fn setup(h: &Harness, scene: &str) -> bool {
 }
 
 /// Scenes that must give the same frame: leaving the Cheats page ends where the keys alone would.
-const SAME: [(&str, &str); 51] = [
+const SAME: [(&str, &str); 54] = [
+    // The footer opens the existing physical-button power menu.
+    ("main_menu+hill+Desktop+footerpower", "main_menu+hill+Desktop+power"),
+    ("main_menu+hill+Desktop+footerpower@rev4", "main_menu+hill+Desktop+power@rev4"),
+    ("main_menu+hill+Desktop-night+footerpower", "main_menu+hill+Desktop-night+power"),
+    ("main_menu+hill+Desktop-night+footerpower@rev4", "main_menu+hill+Desktop-night+power@rev4"),
+
     ("setup_c0_t10", "setup_c0"),
     ("setup_c1_b", "setup_c0"),
     ("setup_c0_b", "setup"),
@@ -2723,7 +3307,6 @@ const SAME: [(&str, &str); 51] = [
     ("main_menu_back_settings", "main_menu_settings"),
     ("main_menu_back_tools", "main_menu_tools"),
     ("main_menu_power_back", "main_menu_tools"),
-    ("main_menu_boot_end", "main_menu"),
     ("game_link_partners_pick", "game_link_page_1"),
     ("game_link_partners_b", "game_link_page_1"),
     ("game_link_partners_again", "game_link_partners"),
@@ -2881,7 +3464,10 @@ fn main() {
         let mut frame = h.render_whole();
         let mut bad = 0;
         SENT.store(0, Ordering::Relaxed);
-        let steps: &[&str] = if scene.starts_with("journey") {
+        let steps: &[&str] = if scene.contains("Desktop") && (scene.starts_with("easy") || scene.starts_with("main_menu")) {
+            &["b", "right", "left", "down", "up", "Start", "Start", "Start", "right", "a", "b", "b", "Start", "down", "down", "down", "a", "Power", "up", "a", "b",
+                "Home", "nocard", "up", "right", "down", "a", "b", "card", "Start", "Start", "right", "a", "b"]
+        } else if scene.starts_with("journey") {
             // GB-359: as someone with the console in hand: back to the main menu and in again, a
             // game chosen, loading, started; its menu, the Settings and back, the menu closed and
             // opened, a note over it; out of the game, and the same game once more. GB-357 was
@@ -2922,10 +3508,10 @@ fn main() {
             ]
         } else if scene.starts_with("main_menu") {
             // GB-343: around the buttons, the power menu over them, the theme changed, the card
-            // taken out and put back, the end of the boot's transparency, to a screen and back.
+            // taken out and put back, the logo into the status bar and back, to a screen and back.
             &[
                 "down", "right", "up", "left", "left", "Power", "down", "Power", "dark", "right", "nocard", "left", "right",
-                "down", "right", "up", "card", "up", "boot_end", "a", "b", "down", "a", "b", "left", "a", "Home",
+                "down", "right", "up", "card", "up", "logo_bar", "logo_center", "logo_bar", "a", "b", "down", "a", "b", "left", "a", "Home",
             ]
         } else if scene.starts_with("tools_scan") {
             &["scan_progress", "scan_progress", "Power", "Home", "scan_done", "b"]
@@ -3006,7 +3592,8 @@ fn main() {
                         h.press("down");
                     }
                 }
-                "boot_end" => shell::with(|s| s.end_boot_transparency()),
+                "logo_bar" => shell::with(|s| s.logo = ui::logo::Place::Bar),
+                "logo_center" => shell::with(|s| s.logo = ui::logo::Place::Center),
                 // As the firmware's `CoreLoading` and `EnterGame` messages, and its `exit`.
                 "start" | "started" => {
                     let (w, hh) = size();
@@ -3123,7 +3710,7 @@ fn main() {
             let sent: usize = text.split("sent=").nth(1).and_then(|t| t.split(' ').next()).and_then(|t| t.parse().ok()).unwrap_or(0);
             table.push_str(&format!("{scene} {sent}\n"));
             if !update {
-                match known.get(*scene) {
+                match known.get(*scene).or_else(|| DESKTOP_CHANGES.iter().find(|(name, _)| name == scene).map(|(_, sent)| sent)) {
                     Some(&before) if sent > before + before / 20 => {
                         bad += 1;
                         println!("CHANGES {scene} sends {sent} pixels, {before} before");
@@ -3178,6 +3765,35 @@ fn main() {
             }
         }
         println!("ANIMATE frames={n}");
+        return;
+    }
+    if let Some(i) = args.iter().position(|a| a == "--paint-time") {
+        let full = &args[i + 1];
+        let scene = full.strip_suffix("@rev4").unwrap_or(full);
+        if scene != full {
+            WIDTH.store(360, Ordering::Relaxed);
+            HEIGHT.store(240, Ordering::Relaxed);
+        }
+        let harness = Harness::new();
+        setup(&harness, scene);
+        let _ = harness.render(false);
+        let (w, h) = size();
+        let colors = frame::colors();
+        let mut line = vec![Argb1555::default(); w];
+        for _ in 0..10 {
+            for y in 0..h { frame::paint_line(y as i32, 0, &mut line, &colors); }
+        }
+        let count = Counting::start();
+        let start = std::time::Instant::now();
+        for _ in 0..500 {
+            for y in 0..h {
+                frame::paint_line(y as i32, 0, std::hint::black_box(&mut line), &colors);
+                std::hint::black_box(&line);
+            }
+        }
+        let ns = start.elapsed().as_nanos() / (500 * h) as u128;
+        let (largest, peak, _, kept) = Counting::stop(count);
+        println!("PAINT {full} {w}x{h} ns_per_line={ns} largest_alloc={largest} peak_alloc={peak} kept={kept}");
         return;
     }
     if let Some(i) = args.iter().position(|a| a == "--scene") {

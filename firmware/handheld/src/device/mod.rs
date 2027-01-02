@@ -550,6 +550,7 @@ impl Device<'_> {
     fn prepare_for_power_off(&mut self) {
         // Unmount SD card if mounted to flush writes and deinit
         if let Some(sdcard) = self.sdcard.take() {
+            crate::util::free_space::stop();
             let _ = sdcard.unmount();
         }
 

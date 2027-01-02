@@ -6,7 +6,7 @@ use core::cell::RefCell;
 use super::draw::{Pixel, Rect, Span, FONT12, FONT12B};
 use super::game_screen::Key;
 use super::list::thumb;
-use super::main_menu_screen::{LOGO_FACE, LOGO_H, LOGO_SHADOW, LOGO_W};
+use super::logo;
 use super::widgets::{self, Colors, Dirty, BTN_A, BTN_DPAD_DOWN, BTN_HOME, HINT, LINE};
 
 /// A picture of one color: `(w + 7) / 8` bytes a line, leftmost pixel in the top bit.
@@ -47,7 +47,6 @@ const SCROLL: i32 = 16;
 /// The color of what is pointed at on the console's drawing, and of the logo on it.
 const MARK: [u8; 3] = [0x76, 0x1C, 0x92];
 const LOGO_FACE_RGB: [u8; 3] = [129, 15, 151];
-const LOGO_SHADOW_RGB: [u8; 3] = [91, 11, 106];
 
 /// What the firmware has to do after a button.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -257,14 +256,9 @@ impl SetupScreen {
         self.dirty.take().filter(|_| self.active)
     }
 
-    /// Nothing but a hint is drawn on the first page: the logo of the FPGA shows through.
-    pub fn transparent(&self) -> bool {
-        self.page == LOGO_PAGE
-    }
-
     /// What the pages have of the screen: all of it on the first one, with space around after.
     fn area(&self) -> Rect {
-        if self.transparent() {
+        if self.page == LOGO_PAGE {
             self.screen
         } else {
             self.screen.inset(PAD)
@@ -317,23 +311,9 @@ impl SetupScreen {
 
         if !self.rev2 {
             // The logo on the drawing's screen (it does not fit in the rev2 drawing's).
-            let x = (2 * area.x + area.w - LOGO_W + 1).div_euclid(2);
-            let y = (2 * area.y + area.h - LOGO_H + 1).div_euclid(2);
-            let row = span.y - y;
-            if (0..LOGO_H).contains(&row) {
-                let (face, shadow) = (LOGO_FACE[row as usize], LOGO_SHADOW[row as usize]);
-                for i in 0..LOGO_W {
-                    let bit = 1u128 << (79 - i);
-                    let rgb = if face & bit != 0 {
-                        LOGO_FACE_RGB
-                    } else if shadow & bit != 0 {
-                        LOGO_SHADOW_RGB
-                    } else {
-                        continue;
-                    };
-                    span.fill(Rect::new(x + i, span.y, 1, 1), P::from_rgb(rgb[0], rgb[1], rgb[2]));
-                }
-            }
+            let x = (2 * area.x + area.w - logo::SMALL.0 + 1).div_euclid(2);
+            let y = (2 * area.y + area.h - logo::SMALL.1 + 1).div_euclid(2);
+            logo::small(span, x, y, LOGO_FACE_RGB, c.bg_rgb, logo::FULL);
         }
 
         // The text lies over the top of the rev2 drawing: mixed into what is under it.
@@ -451,16 +431,19 @@ impl SetupScreen {
         widgets::hint(span, c, x, area.bottom() - HINT - 8, icon, label, self.screen);
     }
 
-    /// Columns `x ..` of screen line `y`, as the screen has them. `transparent`: the pixel that
-    /// shows what the FPGA draws.
-    pub fn paint<P: Pixel>(&self, y: i32, x: i32, px: &mut [P], c: &Colors<P>, transparent: P) {
-        px.fill(if self.transparent() { transparent } else { c.bg });
+    /// Columns `x ..` of screen line `y`, as the screen has them.
+    pub fn paint<P: Pixel>(&self, y: i32, x: i32, px: &mut [P], c: &Colors<P>) {
+        px.fill(c.bg);
         if !self.active {
             return;
         }
         let span = &mut Span { y, x, px };
         match self.page {
-            LOGO_PAGE => self.draw_hint(span, c, &BTN_A, "Begin Tutorial"),
+            LOGO_PAGE => {
+                let art = logo::center(self.screen.h);
+                logo::draw(span, art, (self.screen.w - art.w) / 2, (self.screen.h - art.h) / 2, &c.logo, logo::FULL);
+                self.draw_hint(span, c, &BTN_A, "Begin Tutorial");
+            }
             FIRST_CONTROL..=LAST_CONTROL => self.draw_controls(span, c),
             LEGAL_PAGE => self.draw_legal(span, c),
             _ => self.draw_docs(span, c),
@@ -546,9 +529,11 @@ mod tests {
 
     const SCREEN: Rect = Rect::new(0, 0, 240, 160);
     const COLORS: Colors<u8> = Colors {
+        look: crate::ui::look::Look::Flat,
+        bg_rgb: [0; 3],
         bg: 1, surface: 2, surface_alt: 3, highlight: 4, border: 5, border_dim: 6, text: 7,
         text_dim: 8, text_secondary: 9, icon: 10, fg: 11, fg_highlight: 12, fg_surface: 13, fg_accent: 27,
-        logo_face: 14, logo_shadow: 15, fg_rgba: [16, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
+        logo_face: 14, logo: crate::ui::logo::PLAIN, status_rgb: [0; 3], fg_rgba: [16, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
         border_rgb: [23, 0, 0], surface_rgb: [24, 0, 0], track_rgb: [25, 0, 0], level_rgb: [26, 0, 0],
     };
     /// The red of the marks' color, which is what the tests' pixel keeps of a color.
@@ -581,18 +566,18 @@ mod tests {
 
     fn line(s: &SetupScreen, y: i32) -> Vec<u8> {
         let mut px = vec![99u8; s.screen.w as usize];
-        s.paint(y, 0, &mut px, &COLORS, 0);
+        s.paint(y, 0, &mut px, &COLORS);
         px
     }
 
     #[test]
     fn a_goes_on_and_b_goes_back() {
         let mut s = shown(true);
-        assert!(s.transparent());
+        assert_eq!(s.page(), LOGO_PAGE);
         press(&mut s, &[Key::B]);
         assert_eq!(s.page(), 0);
         press(&mut s, &[Key::A]);
-        assert_eq!((s.page(), s.transparent()), (1, false));
+        assert_eq!(s.page(), 1);
         assert_eq!(s.take_dirty(), Some((0, 160)));
         press(&mut s, &[Key::A, Key::A, Key::B]);
         assert_eq!(s.page(), 2);
@@ -600,7 +585,7 @@ mod tests {
         assert_eq!(s.button(Key::A, true, true), None);
         assert_eq!(s.page(), 2);
         press(&mut s, &[Key::B, Key::B]);
-        assert!(s.transparent());
+        assert_eq!(s.page(), LOGO_PAGE);
     }
 
     #[test]
@@ -699,24 +684,26 @@ mod tests {
     }
 
     #[test]
-    fn the_first_page_shows_the_logo_through() {
+    fn the_first_page_has_the_logo() {
         let s = shown(true);
-        assert!(line(&s, 60).iter().all(|&p| p == 0));
+        // 120 x 20 from (60, 70).
+        assert!(line(&s, 69).iter().all(|&p| p == 1));
+        assert!(line(&s, 80)[60..180].iter().any(|&p| p == 30));
         // Its hint: 12 lines, 8 above the bottom.
-        assert!(line(&s, 139).iter().all(|&p| p == 0));
+        assert!(line(&s, 139).iter().all(|&p| p == 1));
         assert!(line(&s, 146).iter().any(|&p| p == 10));
-        assert!(line(&s, 154).iter().all(|&p| p == 0));
+        assert!(line(&s, 154).iter().all(|&p| p == 1));
     }
 
     #[test]
     fn the_large_screen_has_the_other_drawing_and_the_logo_on_it() {
         let mut s = shown(false);
         press(&mut s, &[Key::A]);
-        // 198 x 99 from (81, 71); the logo of 73 x 12 from (144, 114).
+        // 198 x 99 from (81, 71); the logo of 74 x 13 from (143, 114).
         assert!(line(&s, 70).iter().all(|&p| p == 1));
         assert!(line(&s, 71).iter().any(|&p| p == 7));
-        let logo = line(&s, 114);
-        assert_eq!((logo[143], logo[144]), (1, LOGO_FACE_RGB[0]));
+        assert!(line(&s, 113)[143..217].iter().all(|&p| p == 1));
+        assert!(line(&s, 120)[143..217].iter().any(|&p| p != 1));
         // A: 8 x 8 from (81 + 181, 71 + 30).
         assert_eq!(line(&s, 71 + 30 + 4)[81 + 181], MARKED);
     }
@@ -763,7 +750,7 @@ mod tests {
                     s.tick(TICK_MS);
                     s.scroll_by(step * 40);
                     for y in 0..h {
-                        s.paint(y, 0, &mut px, &COLORS, 0);
+                        s.paint(y, 0, &mut px, &COLORS);
                     }
                 }
             }

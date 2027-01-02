@@ -13,6 +13,99 @@ have on your SD card. Open it in Chrome or Edge on a computer, every time you ad
 
 The firmware files are in the [releases](../../releases).
 
+## Update v0.10.0 (2 Jan 2027)
+
+### A picture behind the menus
+
+You can now have a wallpaper. It stays behind all the menus, and the lists and buttons are drawn over it:
+
+![The Easy menu with the Royal theme and the Green hill wallpaper](docs/rev2/img/easy-menu.png)
+
+One picture, Green hill, comes with the firmware. To turn it on, go to Settings, General, Wallpaper:
+
+![Wallpaper and Theme in Settings](docs/rev2/img/settings-look.png)
+
+To use your own pictures, make a folder named `wallpaper` on the SD card and copy them there as JPG files:
+
+    wallpaper/Sunset.jpg
+    wallpaper/Mountains.jpg
+
+They show up in the same place in Settings, by name. Any size works, the console cuts the picture to fit the screen. Calm pictures look better than busy ones, because the text is easier to read over them. If the console says it cannot use a picture, save it again as a normal JPG, not a "progressive" one.
+
+The console copies the picture you choose into its own memory, so the menus do not get slower and the picture stays there even if you change the card. You see it only in the menus, not in games. To go back to how it was, choose None.
+
+**The idea and the first version of the wallpaper came from Toady M, who tried it on this firmware and sent it to me. Thank you!**
+
+### All the themes are new
+
+Until now a theme was only a set of colors. Now each one has its own boxes, buttons and bars. The six you know, Game Bub, DMG, GBC, GBA, NES and Sky, are drawn again, and there are four new ones: Royal, Glass, Picnic and Desktop.
+
+Here are nine of them with the same wallpaper. From left to right: Game Bub, DMG and GBC, then GBA, NES and Sky, then Royal, Glass and Picnic.
+
+![Nine themes in the Easy menu](docs/rev2/img/themes-menu.png)
+
+Each theme has a dark version too. You turn it on with Dark Mode, in Settings, General:
+
+![The same nine themes in Dark Mode](docs/rev2/img/themes-dark.png)
+
+And this is the Consoles screen in Royal, Glass and Picnic:
+
+![The Consoles screen in Royal, Glass and Picnic](docs/rev2/img/themes-consoles.png)
+
+You choose the theme in Settings, General, Theme. They work with or without a wallpaper, in the Classic menu and in the Easy menu. If you made your own theme with a `theme.txt` file, it still works.
+
+### The Desktop theme
+
+This one is different from the others. The first screen has a Start menu and a bar at the bottom, and every other screen opens in a window:
+
+![The Desktop theme: the Start menu, Games, Consoles and Lists](docs/rev2/img/theme-desktop.png)
+
+The buttons do the same things as in the other themes. Choose it in Settings, General, Theme, Desktop. It looks best with Green hill behind it.
+
+### The logo moves out of the way
+
+Without a wallpaper the logo is in the middle of the first screen. With a wallpaper it moves to the bar at the top, so you can see the picture:
+
+![The logo without a wallpaper and with one](docs/rev2/img/wallpaper-logo.png)
+
+If you want it always in the same place, use Settings, General, Menu Logo: Auto, Center or Top Bar.
+
+### Leaving a game is fast now
+
+When you left a game, the console sometimes stayed several seconds before the menu came back. On my card, leaving a Jaguar game took 9 seconds. Now it takes less than one.
+
+The time was lost when the console saved your progress. To write a file it needs a free place on the card, and it was looking for one from the start of the card, every time. On a big card with many games this is slow. Now it finds a free place once, when you turn the console on, and remembers it. Also, if your save did not change, it is not written again.
+
+Saves are also safer. If the power goes off while the console is writing one, it finds the good copy by itself the next time you start the game. As before, the previous version of a save stays next to it as a `.bak` file.
+
+### Also fixed
+
+When you moved fast in the Consoles screen, one of the three pictures could be missing for a moment. Now all three are there.
+
+Versions 0.8.0 and 0.9.0 wrote a file named `dc_diag.txt` on the card when you played Dreamcast games. It was for my own tests and it should not have been in a public version. It is gone now. If you have this file on your card, you can delete it.
+
+### How to install
+
+On rev4, copy `retrobub-firmware-rev4.uf2` to the console in DFU mode, the same way as with Eli's updates. On rev2, use `retrobub-firmware-rev2-espflash.zip` and follow the README inside it; take the full backup it describes first, and do step 4 too, because the logo is now drawn by the firmware and the built-in boot core is new.
+
+If the folder `system` on your card has `boot.bit.hs`, `gameboy.bit.hs` or `gba.bit.hs` from an older package, move them away, because the console uses them instead of the ones in the firmware. With an old `boot.bit.hs` you would see the old logo behind the menus.
+
+If you come from v0.9.0, this is all. Your games list, covers, lists and saves stay as they are. If you come from v0.8.0, make the games list again once, with Tools, Scan card for games, to get the genres and the folders. If you come from v0.7.0 or older, use the setup page once and choose your board in step 3, because it puts the pictures of the consoles on the card:
+
+#### 👉 <https://florin-byte.github.io/retrobub-firmware/web/card/>
+
+Game Boy, Game Boy Color, Game Boy Advance and the Dual Core Link files are the same as in v0.5.0. If you have the Dual Core Link files on the card, keep them. If you do not know what they are, you do not need them; they are explained [below](#what-are-the-retrobub-dualcore-files).
+
+### What I tested
+
+I use the rev2 firmware on my consoles: the themes, the wallpaper, and leaving games on Jaguar, Saturn, Dreamcast, SNES and Lynx. I do not have a rev4, so the rev4 file is built from the same source but I have not run it. If you try it, tell me how it goes.
+
+The pictures on this page are made on a computer by the same code that draws the menus on the console, with an example list of games. The colored blocks are in place of the covers.
+
+### Credits
+
+Thanks to Toady M for the wallpaper, to Eli Lipsitz, to ModRetro for the open Chromatic link protocol, and to the contributors credited in THIRD-PARTY.md. No games, BIOS or saves are included.
+
 ## Update v0.9.0 (31 Dec 2026)
 
 ### Lists in the Games screen
@@ -438,8 +531,9 @@ Controls:
 - The platform keeps the Nearest scaling filter for cores that use the aspect scaler.
 
 Look and feel:
-- Themes: Game Bub, DMG, GBC, GBA, NES and Sky (blue, after my Retro Bub case), each with a dark mode.
-- My "Retro Bub" logo, also in the boot animation, in the colors of the theme.
+- Ten themes, each with a dark mode: Game Bub, DMG, GBC, GBA, NES, Sky (blue, after my Retro Bub case), Royal, Glass, Picnic and
+  Desktop. A wallpaper behind the menus ([docs/rev2/WALLPAPER.md](docs/rev2/WALLPAPER.md)).
+- My "Retro Bub" logo, in the colors of the theme, in the middle of the first screen or in the bar at the top.
 - Long names of cores and files scroll, the core author stays visible, the lists scroll to the selected item.
 - Status bar: a clock with your time zone (UTC offset, daylight saving for Europe or North America, 24 hour clock)
   and "CHG" while charging.

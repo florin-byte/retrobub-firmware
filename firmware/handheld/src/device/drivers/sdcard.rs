@@ -135,6 +135,11 @@ pub fn init_idle(pins: &SdPins) {
 }
 
 impl Sdcard {
+    /// See `free_space`.
+    pub fn look_for_space(&self) {
+        crate::util::free_space::begin(self.card);
+    }
+
     /// Unmount the SD card.
     pub fn unmount(self) -> Result<(), EspError> {
         let result =

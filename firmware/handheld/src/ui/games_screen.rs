@@ -14,6 +14,7 @@ use std::io::{self, Read, Seek};
 use std::path::Path;
 use std::sync::Arc;
 
+use super::look;
 use super::draw::{corner, Pixel, Rect, Span, StackStr, FONT10, FONT12, FONT12B};
 use super::game_screen::Key;
 use super::games_keys;
@@ -1271,7 +1272,7 @@ impl GamesScreen {
 
     /// Columns `x ..` of screen line `y`, as the screen has them.
     pub fn paint<P: Pixel>(&self, y: i32, x: i32, px: &mut [P], c: &Colors<P>) {
-        px.fill(c.bg);
+        widgets::clear(px, c);
         if !self.active || y < STATUS {
             return;
         }
@@ -1281,6 +1282,7 @@ impl GamesScreen {
             What::Missing => {
                 let area = self.area();
                 let top = area.y + (area.h - PILL - 3 * LINE) / 2;
+                widgets::panel(span, c, Rect::new(area.x, top - 4, area.w, 3 * LINE + 8));
                 for (i, text) in ["No game list on the card.", "Make it on a computer, at", CARD_PAGE].iter().enumerate() {
                     span.text_middle(&FONT12, area.x, area.w, top + i as i32 * LINE, text, if i == 0 { c.fg } else { c.text_secondary }, area);
                 }
@@ -1293,7 +1295,8 @@ impl GamesScreen {
                 // An empty list of one's own.
                 let area = self.area();
                 let top = area.y + (area.h - PILL - 2 * LINE) / 2;
-                span.text_middle(&FONT12, area.x, area.w, top, if self.filter == Filter::List(FAVORITES.to_string()) { "No favorites yet." } else { "No games in this list." }, c.fg, area);
+                widgets::panel(span, c, Rect::new(area.x, top - 4, area.w, 2 * LINE + 8));
+                span.text_middle(&FONT12, area.x, area.w, top, if matches!(&self.filter, Filter::List(name) if name == FAVORITES) { "No favorites yet." } else { "No games in this list." }, c.fg, area);
                 span.text_middle(&FONT12, area.x, area.w, top + LINE, "Press X on a game to add it.", c.text_secondary, area);
                 widgets::pill_hints(span, c, self.screen, &[], &[("B", "Lists")]);
             }
@@ -1303,35 +1306,64 @@ impl GamesScreen {
     }
 
     /// A plate with one line of text in the middle of the screen.
-    fn draw_box<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>, text: &str) {
+    fn draw_box<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>, text: &str) {
         let area = self.area();
         let w = FONT12.text_width(text) + 24;
         let rect = Rect::new(area.x + (area.w - w) / 2, area.y + (area.h - LINE - 12) / 2, w, LINE + 12);
         if rect.inset(-2).has_line(span.y) {
-            span.pill(rect.inset(-2), 9, c.bg);
-            span.pill(rect, 8, c.surface);
+            if c.look.backdrop() {
+                widgets::overlay(span, c, rect);
+            } else {
+                span.pill(rect.inset(-2), 9, c.bg);
+                span.pill(rect, 8, c.surface);
+            }
             span.text_middle(&FONT12, rect.x, rect.w, rect.y + 6, text, c.fg_surface, rect);
         }
     }
 
     /// GB-435: what was done to a list, over the buttons' hints.
-    fn draw_note<P: Copy>(&self, span: &mut Span<P>, c: &Colors<P>) {
+    fn draw_note<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
         let Some(note) = &self.note else { return };
         let area = self.area();
         let w = (FONT12B.text_width(note) + 24).min(area.w);
-        let plate = Rect::new(area.x + (area.w - w) / 2, area.bottom() - PILL - 24, w, 18);
+        let mut plate = Rect::new(area.x + (area.w - w) / 2, area.bottom() - PILL - 24, w, 18);
+        if c.look.backdrop() {
+            // Lower, to cover the line of text under the lists and not the upper half of it.
+            plate.y += 4;
+            widgets::overlay(span, c, plate);
+            span.text_fit(&FONT12B, plate.x + 12, w - 20, plate.y + 1, note, c.fg_surface, plate);
+            return;
+        }
         span.pill(plate.inset(-2), 11, c.bg);
         span.pill(plate, 9, c.fg);
         span.text_fit(&FONT12B, plate.x + 12, w - 20, plate.y + 1, note, c.bg, plate);
     }
 
+    /// GB-437: the box under the list, which has no margins of its own.
+    fn draw_panel<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
+        let list = self.container();
+        let w = list.w - if self.cover_box().w > 0 { 1 } else { -2 };
+        widgets::panel(span, c, Rect::new(list.x - 2, list.y - 2, w + 2, list.h + 4));
+    }
+
     fn draw_ready<P: Pixel>(&self, span: &mut Span<P>, c: &Colors<P>) {
-        let view = self.view();
+        let (view, style) = (self.view(), c.look.style());
+        self.draw_panel(span, c);
         // The scrollbar: a thin rail and its thumb.
         let rail = view.right() + RAIL / 2 - 1;
         if let Some((top, bottom)) = self.list.thumb(ROW, view.h, view.h) {
-            span.fill(Rect::new(rail, view.y, 1, view.h), c.border_dim);
-            span.fill(Rect::new(rail - 1, view.y + top, 3, bottom - top), c.text_dim);
+            if let Some(style) = style {
+                span.fill(Rect::new(rail - 1, view.y + 1, 3, view.h - 2), look::rgb(style.track));
+                let thumb = Rect::new(rail - 1, view.y + top, 3, bottom - top);
+                span.fill(thumb.intersect(&Rect::new(rail - 1, view.y + 1, 3, view.h - 2)), look::rgb(style.thumb));
+                if super::desktop::is(c.look) {
+                    let edge = Rect::new(thumb.x, thumb.y, 1, thumb.h);
+                    span.fill(edge.intersect(&Rect::new(rail - 1, view.y + 1, 3, view.h - 2)), c.border);
+                }
+            } else {
+                span.fill(Rect::new(rail, view.y, 1, view.h), c.border_dim);
+                span.fill(Rect::new(rail - 1, view.y + top, 3, bottom - top), c.text_dim);
+            }
         }
         if view.has_line(span.y) {
             let at = ((span.y - view.y + self.list.scroll()) / ROW) as usize;
@@ -1343,8 +1375,13 @@ impl GamesScreen {
                 span.fill(Rect::new(view.x + 8, span.y, view.w - 16, 1), c.border_dim);
             }
             if selected {
-                let cut = corner(ROW / 2, (span.y - top).min(top + ROW - 1 - span.y));
-                span.fill(Rect::new(view.x + cut, span.y, view.w - 2 * cut, 1), c.highlight);
+                widgets::row(span, c, Rect::new(view.x, top, view.w, ROW), ROW / 2, view);
+            } else if let Some(line) = style.and_then(|s| s.row_line) {
+                // Not at the end of the list, where the box ends. A row has all that changes with its
+                // selection, so the one above is not drawn again.
+                if span.y == top + ROW - 1 && span.y < view.bottom() - 1 {
+                    span.fill(Rect::new(view.x + 4, span.y, view.w - 8, 1), look::rgb(line));
+                }
             }
             if let Some(row) = self.row(at) {
                 let (font, fg) = if selected { (&FONT12B, c.fg_highlight) } else { (&FONT12, c.fg) };
@@ -1353,17 +1390,27 @@ impl GamesScreen {
                     span.bitmap(x, top + (ROW - STAR.len() as i32) / 2, 7, &STAR, if selected { fg } else { c.text_secondary }, view);
                     x += STAR_ROOM;
                 }
-                if selected && self.marquee_at > 0 {
-                    let clip = Rect::new(x, top, width, ROW).intersect(&view);
-                    span.text(font, x - self.marquee_at, top, &row.title, fg, clip);
-                } else {
-                    span.text_fit(font, x, width, top, &row.title, fg, view);
+                let shadow = if selected { widgets::row_shadow(c) } else { None };
+                for (by, fg) in shadow.map(|s| (1, s)).into_iter().chain([(0, fg)]) {
+                    if selected && self.marquee_at > 0 {
+                        let clip = Rect::new(x, top, width, ROW).intersect(&view);
+                        span.text(font, x - self.marquee_at + by, top + by, &row.title, fg, clip);
+                    } else {
+                        span.text_fit(font, x + by, width, top + by, &row.title, fg, view);
+                    }
                 }
                 if self.is_gone(row.game) {
                     span.fill(Rect::new(view.x + 8, top + ROW / 2, width, 1), fg);
                 }
                 let tag_top = top + (ROW - FONT10.line_height) / 2;
                 if self.console.is_none() {
+                    if let (Some(paint), false) = (style.and_then(|s| s.tag), selected) {
+                        let w = FONT10.text_width(self.tag(row.core));
+                        look::draw(span, Rect::new(view.right() - 8 - w - 3, top + 3, w + 6, 10), &paint);
+                    }
+                    if let Some(shadow) = shadow {
+                        span.text_right(&FONT10, view.right() - TAG - 7, TAG, tag_top + 1, self.tag(row.core), shadow, view);
+                    }
                     span.text_right(&FONT10, view.right() - TAG - 8, TAG, tag_top, self.tag(row.core), if selected { fg } else { c.text_dim }, view);
                 }
             }
@@ -1372,8 +1419,12 @@ impl GamesScreen {
         if let Some(letter) = self.letter {
             let plate = self.letter_box();
             if plate.inset(-2).has_line(span.y) {
-                span.pill(plate.inset(-2), 12, c.bg);
-                span.pill(plate, 10, c.surface);
+                if c.look.style().is_some() {
+                    widgets::overlay(span, c, plate.inset(-2));
+                } else {
+                    span.pill(plate.inset(-2), 12, c.bg);
+                    span.pill(plate, 10, c.surface);
+                }
                 span.glyph_big(&FONT12, letter, 3, plate, c.fg_surface);
             }
         }
@@ -1401,6 +1452,7 @@ impl GamesScreen {
         games_keys::paint_field(span, c, self.field_box(), &self.text, count.as_str());
         games_keys::paint(span, c, self.keys_box(), (!self.in_results).then_some(self.key), |key| self.key_on(key));
         let view = self.view();
+        widgets::panel(span, c, view);
         if view.has_line(span.y) {
             if self.hits.is_empty() && !self.waiting {
                 span.text_middle(&FONT12, view.x, view.w, view.y + ROW, "No games", c.text_secondary, view);
@@ -1423,8 +1475,8 @@ impl GamesScreen {
         }
         let list: &[(&str, &str)] = if self.hits.is_empty() { &[] } else { &[("Y", "List")] };
         let keys: [(&str, &str); 2] = [("B", if self.text.is_empty() { "Close" } else { "Delete" }), ("A", "Letter")];
-        let hints: Vec<(&str, &str)> = list.iter().chain(&keys).copied().collect();
-        widgets::pill_hints(span, c, self.screen, &[], &hints);
+        let hints = [list.first().copied().unwrap_or(("Y", "List")), keys[0], keys[1]];
+        widgets::pill_hints(span, c, self.screen, &[], &hints[if list.is_empty() { 1 } else { 0 }..]);
         if self.starting {
             self.draw_box(span, c, "Loading...");
         }
@@ -1439,8 +1491,13 @@ impl GamesScreen {
         }
         let selected = self.list.current();
         let row = selected.and_then(|at| self.row(at));
+        // GB-437: one box for the picture and what is under it, as high as the list's.
+        let list = self.container();
+        widgets::panel(span, c, Rect::new(cover.x - 1, list.y - 2, cover.w + 3, list.h + 4));
         if cover.has_line(span.y) {
-            span.pill(cover, 6, c.surface);
+            if !c.look.backdrop() {
+                span.pill(cover, 6, c.surface);
+            }
             let (w, h) = (self.thumb.0, self.thumb.1);
             let line = span.y - cover.y - PLATE;
             if self.cover_px.len() == (w * h) as usize && (0..h).contains(&line) {
@@ -1460,7 +1517,9 @@ impl GamesScreen {
                 }
             }
         }
-        let under = Rect::new(cover.x, cover.bottom() + 5, cover.w, 12);
+        // In a box, away from its sides.
+        let side = if c.look.backdrop() { 3 } else { 0 };
+        let under = Rect::new(cover.x + side, cover.bottom() + 5, cover.w - 2 * side, 12);
         if under.has_line(span.y) {
             let top = under.y + (under.h - FONT10.line_height) / 2;
             let mut free = under.w - 1;
@@ -1468,7 +1527,9 @@ impl GamesScreen {
                 let tag = self.tag(row.core);
                 let pill = Rect::new(under.x, under.y, FONT10.text_width(tag) + 10, under.h);
                 free -= pill.w + 3;
+                let mono = c.look.style().filter(|s| s.mono);
                 let (fill, text) = match tag_rgb(tag) {
+                    _ if mono.is_some() => mono.map_or((c.surface, c.fg_surface), |s| (look::rgb(s.row.fill[1]), look::rgb(s.row_ink.text))),
                     Some([r, g, b]) => (P::from_rgb(r, g, b), P::from_rgb(0xFF, 0xFF, 0xFF)),
                     None => (c.surface, c.fg_surface),
                 };
@@ -1695,9 +1756,11 @@ mod tests {
 
     const SCREEN: Rect = Rect::new(0, 0, 240, 160);
     const COLORS: Colors<u8> = Colors {
+        look: crate::ui::look::Look::Flat,
+        bg_rgb: [0; 3],
         bg: 1, surface: 2, surface_alt: 3, highlight: 4, border: 5, border_dim: 6, text: 7,
         text_dim: 8, text_secondary: 9, icon: 10, fg: 11, fg_highlight: 12, fg_surface: 13, fg_accent: 27,
-        logo_face: 14, logo_shadow: 15, fg_rgba: [16, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
+        logo_face: 14, logo: crate::ui::logo::PLAIN, status_rgb: [0; 3], fg_rgba: [16, 0, 0, 255], status_bg: 20, status_fg: 21, icon_dim: 22,
         border_rgb: [23, 0, 0], surface_rgb: [24, 0, 0], track_rgb: [25, 0, 0], level_rgb: [26, 0, 0],
     };
 

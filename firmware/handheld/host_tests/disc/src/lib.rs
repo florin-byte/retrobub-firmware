@@ -572,6 +572,8 @@ mod ui {
 mod util {
     #[path = "../../../../src/util/atomic_file.rs"]
     pub mod atomic_file;
+    #[path = "../../../../src/util/free_space.rs"]
+    pub mod free_space;
 }
 
 #[cfg(test)]

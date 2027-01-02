@@ -1,5 +1,7 @@
 pub mod atomic_file;
 pub mod background_io;
+pub mod free_space;
+pub mod jpeg;
 pub mod localtime;
 pub mod png_thumb;
 

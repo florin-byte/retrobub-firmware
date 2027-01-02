@@ -596,6 +596,10 @@ impl CoreHandler for Gameboy {
         Some(self.rom_header.as_ref().map_or(0, |h| h.ram_size))
     }
 
+    fn adds_to_save(&self) -> bool {
+        self.rom_header.as_ref().is_some_and(|h| h.has_rtc)
+    }
+
     fn on_after_file_save(&mut self, id: u16, file: &mut File) -> Result<(), String> {
         assert!(id == FILE_SAVE);
 

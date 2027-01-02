@@ -86,6 +86,9 @@ impl CoreManager {
             };
 
             log::info!("Load file {} from {}", info.label, path.display());
+            if !info.read_only {
+                atomic_file::recover(&path);
+            }
             if info.id == 0 {
                 crate::link::set_game_title(&path);
             }
@@ -222,6 +225,7 @@ impl CoreManager {
 
     pub(super) fn persist_files(&mut self) -> Result<(), CoreError> {
         assert!(self.stage == Stage::Running);
+        crate::util::free_space::finish();
         let core = self.core_info.as_ref().unwrap();
 
         // First, handle the open on-demand file (if any) before we start
@@ -274,13 +278,33 @@ impl CoreManager {
                 continue;
             }
 
-            // Write to a temporary file and rename it over the save only when complete, so an
-            // interrupted save leaves the previous save intact.
-            let tmp_path = atomic_file::tmp_path(&path);
-            let mut file = File::create(&tmp_path)
-                .map_err(|_| FailedSaveFile(info.label.to_string(), "Open failed".to_string()))?;
             let mut scratch = crate::bitstream::SCRATCH.take().expect("scratch buffer");
             let buf = scratch.deref_mut();
+
+            // GB-439: most games are left without a new save: then nothing is written.
+            let adds = self.core_handler.get_mut().is_some_and(|handler| handler.adds_to_save());
+            let max_clock = Some(Hertz(info.max_transfer_speed * 1000 * 2).min(MAX_SPI_READ_CLOCK));
+            if !adds
+                && atomic_file::holds(&path, file_size as u64, buf, |at, part| {
+                    let command = SpiCommand::new(info.transfer_word_size);
+                    let _ = Device::lock().fpga.spi_read(max_clock, command, info.address + at as u32, part);
+                })
+            {
+                log::info!("{} unchanged, not rewritten", path.display());
+                self.run_core_command(
+                    &[command::FILE_READ_END, info.id as u32],
+                    &mut [],
+                    NOTIFY_TIMEOUT,
+                )?;
+                #[cfg(feature = "menu-probe")]
+                crate::menu_probe::exit_step(format_args!("file{}-same-{}", info.id, file_size));
+                continue;
+            }
+
+            // Write to a temporary file and rename it over the save only when complete, so an
+            // interrupted save leaves the previous save intact.
+            let (mut file, tmp_path) = atomic_file::create_over_backup(&path, file_size as u64)
+                .map_err(|_| FailedSaveFile(info.label.to_string(), "Open failed".to_string()))?;
             let mut address: u32 = info.address;
             let mut bytes_left = file_size as usize;
 
@@ -290,8 +314,6 @@ impl CoreManager {
                 let to_read = bytes_left.min(buf.len());
                 let data = &mut buf[0..to_read];
 
-                let max_clock =
-                    Some(Hertz(info.max_transfer_speed * 1000 * 2).min(MAX_SPI_READ_CLOCK));
                 let command = SpiCommand::new(info.transfer_word_size);
                 let _ = Device::lock()
                     .fpga
@@ -325,6 +347,8 @@ impl CoreManager {
             atomic_file::finalize_keeping_previous(file, &tmp_path, &path).map_err(|_| {
                 FailedSaveFile(info.label.to_string(), "Replace failed".to_string())
             })?;
+            #[cfg(feature = "menu-probe")]
+            crate::menu_probe::exit_step(format_args!("file{}-written-{}", info.id, file_size));
         }
         Ok(())
     }
@@ -343,6 +367,12 @@ impl CoreManager {
             std::fs::create_dir(DIR_SETTINGS)?;
         }
         let path = core.get_settings_path();
+        // GB-439: the settings are seldom changed, and then there is nothing to write.
+        if let Ok(mut held) = atomic_file::Compare::open(&path) {
+            if serde_json::to_writer(&mut held, &*settings).is_ok() && held.same() {
+                return Ok(());
+            }
+        }
         let tmp_path = atomic_file::tmp_path(&path);
         let mut writer = BufWriter::with_capacity(256, File::create(&tmp_path)?);
         serde_json::to_writer(&mut writer, settings)

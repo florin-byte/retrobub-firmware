@@ -34,11 +34,17 @@ pub mod setup_screen;
 pub mod tools_screen;
 pub mod widgets;
 pub mod list;
+pub mod look;
+pub mod desktop;
+pub mod logo;
+mod logo_data;
+pub mod themes;
 pub mod outline;
 pub mod settings_panel;
+pub mod wallpaper;
 mod screenshot;
 mod state;
-pub(crate) use state::{cores_games_count, cores_picture_read};
+pub(crate) use state::{cores_games_count, cores_picture_read, set_wallpaper};
 pub(crate) use state::{games_worker_close, games_worker_open, games_worker_read, games_worker_run};
 
 use buttons::ButtonEvent;
@@ -117,6 +123,8 @@ pub enum Message {
     DockBegin { serial: String, firmware: String },
     /// Dock ended
     DockEnd,
+    /// GB-436: the wallpaper was chosen or removed, or could not be: what to tell
+    WallpaperChanged(String),
     /// Take a UI screenshot
     Screenshot,
     /// GB-355: the worker has looked for the picture of a console (see `state::cores_picture_fill`);
@@ -285,38 +293,21 @@ pub struct UI {
 
 impl UI {
     pub fn init(device: &mut Device) -> &'static mut Self {
-        // GB-434: Device::init has mounted the card; load once before choosing logo colors.
+        // GB-434: Device::init has mounted the card; load once before the theme is used.
         card_theme::init(device.sdcard.is_some());
         if device.sdcard.is_some() {
             if let Err(error) = games_scan::recover(std::path::Path::new("/sdcard")) {
                 log::warn!("Games index recovery failed: {error}");
             }
         }
-        // Same row as the logo of the main menu (status bar 16 + padding 4 + centering 22, see
-        // main_menu_screen.rs), so that the logo does not move when the UI takes over.
-        device
-            .fpga
-            .write_u32(crate::bitstream::boot::REG_LOGO_Y, 42)
-            .unwrap();
-        // Draw the logo animation in the colors of the UI theme.
-        let logo = state::boot_logo_colors();
-        for (reg, color) in [
-            (crate::bitstream::boot::REG_LOGO_BG, logo.bg),
-            (crate::bitstream::boot::REG_LOGO_FACE, logo.face),
-            (crate::bitstream::boot::REG_LOGO_SHADOW, logo.shadow),
-            (crate::bitstream::boot::REG_LOGO_GLOW, logo.glow),
-        ] {
-            device.fpga.write_u32(reg, color).unwrap();
+        // Behind the first frame: the color of the theme. The boot design of v0.9.0 and before (the card may
+        // have one) draws a logo too: in the same color, so that it is not seen.
+        let bg = state::boot_background();
+        for reg in crate::bitstream::boot::REG_COLORS {
+            device.fpga.write_u32(reg, bg).unwrap();
         }
         device.refresh_display_mode().unwrap();
-        // Start the boot animation after a delay.
-        Timer::single_shot(Duration::from_millis(500), || {
-            let animation = 1 | (6 << 2); // 6: 0.66 seconds
-            Device::lock()
-                .fpga
-                .write_u32(crate::bitstream::boot::REG_LOGO_ANIM, animation)
-                .unwrap(); // Start animation (no loop)
-        });
+        frame::start_logo();
 
         let idle_timer = Timer::default();
 
@@ -328,6 +319,7 @@ impl UI {
         let lcd_line_buffer = LCD_LINE_BUFFER.take();
 
         let state = UiState::new(device);
+        state::wallpaper::init();
 
         let ui = UI_CELL.init_with(|| UI {
             framebuffer,
@@ -411,6 +403,7 @@ impl UI {
         #[cfg(feature = "scan-probe")]
         crate::scan_probe::event(if keep { b'B' } else { b'D' }, button as u32, pressed as u32 | (repeat as u32) << 1);
         if keep {
+            frame::end_logo();
             self.handle_button_event(event);
         }
     }
@@ -522,6 +515,10 @@ impl UI {
                 Timer::single_shot(Duration::from_millis(100), || ());
             }
 
+            if frame::logo_appearing() {
+                Timer::single_shot(Duration::from_millis(16), || ());
+            }
+
             // Draw a frame if anything has changed.
             let redraw_all = std::mem::take(&mut self.redraw_all);
             if frame::collect(screen) || redraw_all {
@@ -566,6 +563,8 @@ impl UI {
                     sink: JoinedSink::new(FpgaSink, DISPLAY_WIDTH),
                 };
                 renderer.draw(all);
+                #[cfg(feature = "menu-probe")]
+                crate::menu_probe::drawn(shell::with(|s| s.screen()), render_start.elapsed().as_millis() as u32);
                 #[cfg(feature = "link-diag")]
                 if probe_cheats {
                     crate::link::log_memory_now("cheats-after-render");
@@ -675,6 +674,11 @@ impl UI {
                 self.state
                     .borrow_mut()
                     .queue_notification(self.state, notification);
+            }
+            Message::WallpaperChanged(text) => {
+                self.state.borrow().settings_read_again();
+                self.state.borrow_mut().queue_notification(self.state, Notification::new_long(text));
+                self.redraw_all = true;
             }
             Message::DockBegin { serial, firmware } => {
                 self.restore_brightness();

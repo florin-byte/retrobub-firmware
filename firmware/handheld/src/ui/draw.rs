@@ -397,8 +397,17 @@ impl<P: Copy> Span<'_, P> {
         }
     }
 
+    /// GB-437: this line has a part of a text at `top`. Measuring a text on every line of the screen
+    /// took longer than drawing it.
+    fn has_text(&self, font: &Font, top: i32, clip: Rect) -> bool {
+        (top..top + font.line_height).contains(&self.y) && clip.has_line(self.y)
+    }
+
     /// `text` cut with "…" to `width` and centered in it, its line box starting at `top`.
     pub fn text_centered(&mut self, font: &Font, x: i32, width: i32, top: i32, text: &str, color: P, clip: Rect) {
+        if !self.has_text(font, top, clip) {
+            return;
+        }
         let (start, cut) = font.fit(text, width);
         let used = font.text_width(start) + if cut { font.advance('…') } else { 0 };
         let pen = self.text(font, x + (width - used) / 2, top, start, color, clip);
@@ -410,6 +419,9 @@ impl<P: Copy> Span<'_, P> {
     /// As `text_centered`, with an odd pixel left over put to the left of the text: where Slint's
     /// Text elements of the main UI put it.
     pub fn text_middle(&mut self, font: &Font, x: i32, width: i32, top: i32, text: &str, color: P, clip: Rect) {
+        if !self.has_text(font, top, clip) {
+            return;
+        }
         let (start, cut) = font.fit(text, width);
         let used = font.text_width(start) + if cut { font.advance('…') } else { 0 };
         let pen = self.text(font, x + (width - used + 1).div_euclid(2), top, start, color, clip);
@@ -420,6 +432,9 @@ impl<P: Copy> Span<'_, P> {
 
     /// `text` cut with "…" to `width`, from `x`.
     pub fn text_fit(&mut self, font: &Font, x: i32, width: i32, top: i32, text: &str, color: P, clip: Rect) {
+        if !self.has_text(font, top, clip) {
+            return;
+        }
         let (start, cut) = font.fit(text, width);
         let pen = self.text(font, x, top, start, color, clip);
         if cut {
@@ -429,6 +444,9 @@ impl<P: Copy> Span<'_, P> {
 
     /// `text` cut with "…" to `width`, ending at `x + width`.
     pub fn text_right(&mut self, font: &Font, x: i32, width: i32, top: i32, text: &str, color: P, clip: Rect) {
+        if !self.has_text(font, top, clip) {
+            return;
+        }
         let (start, cut) = font.fit(text, width);
         let used = font.text_width(start) + if cut { font.advance('…') } else { 0 };
         let pen = self.text(font, x + width - used, top, start, color, clip);
